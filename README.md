@@ -152,7 +152,7 @@ CI（GitHub Actions）全绿：后端 `ruff` + `mypy`（strict）+ `pytest`，�
 
 欢迎提交 issue 与 PR。开发环境搭建、架构说明见，提交规范见 [CONTRIBUTING.md](CONTRIBUTING.md)；发现安全问题请通过 [SECURITY.md](SECURITY.md) 中的渠道报告，请勿公开披露。
 
-<img width="820" height="1225" alt="微信图片_20260909164854_69_394" src="https://github.com/user-attachments/assets/52d15fdd-66b4-437e-aada-8fb29b599f26" />
+<img width="410" height="612" alt="微信图片_20260909164854_69_394" src="https://github.com/user-attachments/assets/52d15fdd-66b4-437e-aada-8fb29b599f26" />
 
 
 
