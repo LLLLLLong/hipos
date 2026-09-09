@@ -1,0 +1,60 @@
+# hipos AI — Docker Compose
+# 单租户交付底座：backend + frontend + PostgreSQL（Qdrant 可选）
+# 口令覆盖：根目录 .env 设 POSTGRES_PASSWORD / POSTGRES_USER / POSTGRES_DB
+#   （须同步更新 hipos-ai/.env 的 DATABASE_URL 连接串）
+version: "3.9"
+services:
+  backend:
+    build: ./hipos-ai
+    ports: ["8500:8002"]
+    env_file: ./hipos-ai/.env
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: unless-stopped
+    volumes:
+      # 上传文件持久化：容器重建/升级不丢（备份须含此卷）
+      - uploads:/app/uploads
+    healthcheck:
+      # /ready 探活数据库连通性（不触发 LLM 调用，区别于 /health/full）
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8002/ready', timeout=5).status==200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
+
+  frontend:
+    build: ./hipos-ui
+    ports: ["80:80"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-hipos}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hipos}
+      POSTGRES_DB: ${POSTGRES_DB:-hipos}
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # Qdrant 可选向量索引 —— 后端 RAG_USE_QDRANT=true 时启用
+  qdrant:
+    image: qdrant/qdrant
+    ports: ["6333:6333"]
+    volumes: [qdrant_storage:/qdrant/storage]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  uploads:
+  qdrant_storage:

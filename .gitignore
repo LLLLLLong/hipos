@@ -1,0 +1,50 @@
+# ── Python ─────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+.venv*/
+venv/
+
+# ── 运行时上传目录（main.py 自动创建）──────────────────
+uploads/
+
+# ── 本地 DB 残留（PG-only，防误提交旧库/转储文件）─────
+*.db
+
+# ── 测试 / 静态检查缓存 ────────────────────────────────
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage/
+coverage.xml
+htmlcov/
+
+# ── 日志 ───────────────────────────────────────────────
+*.log
+
+# ── Node / Frontend ────────────────────────────────────
+node_modules/
+.umi/
+.umi-test/
+.umi-production/
+.turbopack/
+dist/
+
+# ── IDE ────────────────────────────────────────────────
+.vscode/
+.idea/
+
+# ── Env ────────────────────────────────────────────────
+.env
+.env.*
+
+# ── 系统 / 杂项 ────────────────────────────────────────
+.DS_Store
+Thumbs.db
+openclaude-main.zip
+openclaude-main/
+claude-code-cli-master.zip
+claude-code-cli-master/

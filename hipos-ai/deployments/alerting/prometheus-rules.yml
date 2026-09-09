@@ -1,0 +1,134 @@
+# Prometheus 预置告警规则
+#
+# 配置方式：
+#   1. 挂载到 Prometheus：prometheus --config.file=prometheus.yml
+#   2. 在 prometheus.yml 中引用：
+#      rule_files:
+#        - alerting/prometheus-rules.yml
+#
+# 分组：
+#   1. 高优先级 —— 服务不可用 / API 错误率飙升
+#   2. 中优先级 —— 延迟恶化 / Token 消耗异常
+#   3. 低优先级 —— 资源利用率告警
+
+groups:
+  # ── P0: 服务可用性 ──
+  - name: hipos_availability
+    rules:
+      - alert: hiposServiceDown
+        expr: up{job="hipos"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          tier: backend
+        annotations:
+          summary: "hipos 后端不可达 (instance {{ $labels.instance }})"
+          description: "hipos 的 /health 端点已超过 1 分钟不可达。"
+          runbook: "检查 uvicorn 进程、数据库连接、网络策略。"
+
+      - alert: hiposHighHTTPErrorRate
+        expr: |
+          rate(http_requests_total{job="hipos", status=~"5.."}[5m])
+          / rate(http_requests_total{job="hipos"}[5m]) > 0.05
+        for: 3m
+        labels:
+          severity: critical
+          tier: backend
+        annotations:
+          summary: "5xx 错误率 > 5% ({{ $value | humanizePercentage }})"
+          description: "最近 5 分钟 API 错误率持续超过 5%。"
+          runbook: "检查 /api/v1/analytics/vitals 和数据库状态。"
+
+      - alert: hiposHighLatency
+        expr: |
+          histogram_quantile(0.95,
+            rate(http_request_duration_seconds_bucket{job="hipos"}[5m]))
+          > 3.0
+        for: 5m
+        labels:
+          severity: warning
+          tier: backend
+        annotations:
+          summary: "P95 响应延迟 > 3s"
+          description: "95% 请求耗时超过 3 秒（当前 {{ $value }}s）。"
+          runbook: "检查下游 LLM 响应时间、数据库慢查询。"
+
+  # ── P1: Token 与成本 ──
+  - name: hipos_token_cost
+    rules:
+      - alert: hiposHighTokenCost
+        expr: |
+          sum(rate(token_cost_dollars_total{job="hipos"}[1h])) * 24 > 50
+        for: 10m
+        labels:
+          severity: warning
+          tier: budget
+        annotations:
+          summary: "预估 24h LLM 成本 > $50"
+          description:
+            "过去 1 小时的 Token 消耗速率推算出日成本超过 $50。"
+          runbook: "检查模型路由策略、语义缓存命中率、是否有异常调用。"
+
+      - alert: hiposTokenSpike
+        expr: |
+          rate(token_total{job="hipos"}[10m]) / rate(token_total{job="hipos"}[1h]) > 3
+        for: 5m
+        labels:
+          severity: warning
+          tier: budget
+        annotations:
+          summary: "Token 消耗突发增长"
+          description: "过去 10 分钟 Token 消耗是过去 1 小时平均速率的 3 倍以上。"
+
+  # ── P2: 数据库与缓存 ──
+  - name: hipos_infra
+    rules:
+      - alert: hiposDBConnectionPoolHigh
+        expr: |
+          db_connection_pool_used{job="hipos"} / db_connection_pool_max{job="hipos"} > 0.8
+        for: 5m
+        labels:
+          severity: warning
+          tier: infra
+        annotations:
+          summary: "数据库连接池 > 80%"
+          description: "连接池利用率 {{ $value | humanizePercentage }}，接近上限。"
+          runbook: "检查是否有连接泄漏或需扩容连接池。"
+
+      - alert: hiposRedisDown
+        expr: redis_up{job="hipos"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          tier: infra
+        annotations:
+          summary: "Redis 不可达"
+          description: "Redis 实例断连，可能影响限流计数和语义缓存。"
+
+  # ── P3: 安全 ──
+  - name: hipos_security
+    rules:
+      - alert: hiposGuardrailTriggered
+        expr: |
+          rate(guardrail_blocked_total{job="hipos"}[5m]) > 10
+        for: 5m
+        labels:
+          severity: warning
+          tier: security
+        annotations:
+          summary: "Guardrail 拦截频繁 (>10/min)"
+          description:
+            "提示词注入检测或脱敏规则在最近 5 分钟内触发了 {{ $value }} 次。"
+          runbook: "检查审计日志，排查是否存在恶意攻击。"
+
+      - alert: hiposAuthFailures
+        expr: |
+          rate(auth_failures_total{job="hipos"}[5m]) > 20
+        for: 5m
+        labels:
+          severity: warning
+          tier: security
+        annotations:
+          summary: "认证失败频率过高"
+          description:
+            "最近 5 分钟登录/API Key 失败超过 20 次/分钟，可能是暴力破解尝试。"

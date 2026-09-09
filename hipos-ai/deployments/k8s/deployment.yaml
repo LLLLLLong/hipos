@@ -1,0 +1,115 @@
+# hipos AI — K8s 部署配置 (V1.2)
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hipos-backend
+  labels:
+    app: hipos
+    tier: backend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: hipos
+      tier: backend
+  template:
+    metadata:
+      labels:
+        app: hipos
+        tier: backend
+    spec:
+      containers:
+        - name: backend
+          image: hipos-backend:latest
+          ports:
+            - containerPort: 8002
+          env:
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: hipos-secrets
+                  key: database-url
+            - name: DEEPSEEK_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hipos-secrets
+                  key: deepseek-api-key
+            - name: JWT_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: hipos-secrets
+                  key: jwt-secret
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8002
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8002
+            initialDelaySeconds: 3
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hipos-backend
+spec:
+  selector:
+    app: hipos
+    tier: backend
+  ports:
+    - port: 8002
+      targetPort: 8002
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hipos-frontend
+  labels:
+    app: hipos
+    tier: frontend
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: hipos
+      tier: frontend
+  template:
+    metadata:
+      labels:
+        app: hipos
+        tier: frontend
+    spec:
+      containers:
+        - name: frontend
+          image: hipos-frontend:latest
+          ports:
+            - containerPort: 80
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hipos-frontend
+spec:
+  type: LoadBalancer
+  selector:
+    app: hipos
+    tier: frontend
+  ports:
+    - port: 80
+      targetPort: 80

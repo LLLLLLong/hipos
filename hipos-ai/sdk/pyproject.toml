@@ -1,0 +1,10 @@
+[project]
+name = "hipos-sdk"
+version = "1.0.0"
+description = "hipos AI Python SDK — 全栈 AI 应用开发脚手架客户端"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = ["httpx>=0.28.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "ruff>=0.8.0"]

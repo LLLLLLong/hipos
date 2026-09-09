@@ -1,0 +1,251 @@
+@font-face {
+  font-family: "AlibabaSans";
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url("//mdn.alipayobjects.com/huamei_iwk9zp/afts/file/A*1GSgSYDD_aIAAAAAQsAAAAgAegCCAQ/AlibabaSans-Light.woff2")
+    format("woff2");
+}
+@font-face {
+  font-family: "AlibabaSans";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("//mdn.alipayobjects.com/huamei_iwk9zp/afts/file/A*2zEUQqnPNesAAAAAQtAAAAgAegCCAQ/AlibabaSans-Regular.woff2")
+    format("woff2");
+}
+@font-face {
+  font-family: "AlibabaSans";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("//mdn.alipayobjects.com/huamei_iwk9zp/afts/file/A*E_cxRbMlZqUAAAAAQuAAAAgAegCCAQ/AlibabaSans-Medium.woff2")
+    format("woff2");
+}
+@font-face {
+  font-family: "AlibabaSans";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("//mdn.alipayobjects.com/huamei_iwk9zp/afts/file/A*E_cxRbMlZqUAAAAAQuAAAAgAegCCAQ/AlibabaSans-Bold.woff2")
+    format("woff2");
+}
+@font-face {
+  font-family: "AlibabaSans";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("//mdn.alipayobjects.com/huamei_iwk9zp/afts/file/A*E_cxRbMlZqUAAAAAQuAAAAgAegCCAQ/AlibabaSans-Heavy.woff2")
+    format("woff2");
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family:
+    AlibabaSans, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Noto Sans',
+    sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
+}
+
+.colorWeak {
+  filter: invert(80%);
+}
+
+.ant-layout {
+  min-height: 100vh;
+}
+.ant-pro-sider.ant-layout-sider.ant-pro-sider-fixed {
+  left: unset;
+}
+
+.ant-pro-sider-collapsed .ant-pro-sider-link span:not([role='img']) {
+  display: none;
+}
+
+canvas {
+  display: block;
+}
+
+ul,
+ol {
+  list-style: none;
+}
+
+@media (max-width: 768px) {
+  .ant-table {
+    width: 100%;
+    overflow-x: auto;
+    &-thead > tr,
+    &-tbody > tr {
+      > th,
+      > td {
+        white-space: pre;
+        > span {
+          display: block;
+        }
+      }
+    }
+  }
+}
+
+/* 全局隐藏滚动条，保留滚动功能 */
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+*::-webkit-scrollbar {
+  display: none;
+}
+
+/* AI 回复 Markdown 表格：XMarkdown 默认 display:block 布局异常 + 无边框，
+   覆盖为语义化表格并加边框/表头背景/斑马纹，超宽时保留横向滚动（全局隐藏滚动条会吞掉溢出）。 */
+.x-markdown table:not(pre) {
+  display: table;
+  width: max-content;
+  max-width: 100%;
+  border-collapse: collapse;
+  margin: 8px 0 12px;
+  font-size: 12.5px;
+}
+.x-markdown th,
+.x-markdown td {
+  border: 1px solid var(--db-border, rgba(128, 128, 128, 0.3));
+  padding: 8px 12px;
+  text-align: left;
+  vertical-align: middle;
+}
+.x-markdown thead th {
+  background: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--db-primary, #1467e3) 12%, transparent),
+    color-mix(in srgb, var(--db-primary, #1467e3) 5%, transparent)
+  );
+  color: color-mix(in srgb, var(--db-primary, #1467e3) 72%, var(--db-fg, #333));
+  font-weight: 600;
+}
+.x-markdown tbody tr:nth-child(even) td {
+  background: color-mix(in srgb, var(--db-muted, #eee) 26%, transparent);
+}
+.x-markdown tbody tr:hover td {
+  background: color-mix(in srgb, var(--db-primary, #1467e3) 6%, transparent);
+}
+.x-markdown :is(table, pre) {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--db-muted-fg, #999) 45%, transparent) transparent;
+}
+.x-markdown ::-webkit-scrollbar {
+  display: block;
+  width: 8px;
+  height: 8px;
+}
+.x-markdown ::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--db-muted-fg, #999) 45%, transparent);
+  border-radius: 4px;
+}
+
+/* AI 回复 Markdown 排版：行距/标题节奏/列表恢复/代码块/引用/链接，延续优雅留白风格。
+   项目全局 ul,ol{list-style:none} 会吞掉 markdown 列表符号，此处按容器作用域恢复。 */
+.x-markdown {
+  font-size: 13.5px;
+  line-height: 1.75;
+  color: var(--db-fg, #333);
+  p {
+    margin: 7px 0;
+  }
+  > :first-child {
+    margin-top: 0;
+  }
+  > :last-child {
+    margin-bottom: 0;
+  }
+  h1,
+  h2,
+  h3,
+  h4,
+  h5 {
+    font-weight: 600;
+    line-height: 1.4;
+    margin: 18px 0 8px;
+  }
+  h1 {
+    font-size: 20px;
+  }
+  h2 {
+    font-size: 17px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid color-mix(in srgb, var(--db-border, #ddd) 65%, transparent);
+  }
+  h3 {
+    font-size: 15px;
+  }
+  h4,
+  h5 {
+    font-size: 13.5px;
+    color: color-mix(in srgb, var(--db-fg, #333) 88%, var(--db-muted-fg, #999));
+  }
+  ul {
+    list-style: disc;
+    padding-left: 1.5em;
+    margin: 7px 0;
+  }
+  ol {
+    list-style: decimal;
+    padding-left: 1.5em;
+    margin: 7px 0;
+  }
+  li {
+    margin: 3px 0;
+  }
+  code {
+    background: color-mix(in srgb, var(--db-primary, #1467e3) 10%, transparent);
+    color: color-mix(in srgb, var(--db-primary, #1467e3) 82%, var(--db-fg, #333));
+    padding: 1px 6px;
+    border-radius: 5px;
+    font-size: 0.9em;
+  }
+  pre {
+    background: color-mix(in srgb, var(--db-muted, #eee) 38%, transparent);
+    border: 1px solid color-mix(in srgb, var(--db-border, #ddd) 72%, transparent);
+    border-radius: 10px;
+    padding: 12px 14px;
+    overflow-x: auto;
+    margin: 10px 0;
+    code {
+      background: transparent;
+      color: inherit;
+      padding: 0;
+      font-size: 12.5px;
+    }
+  }
+  blockquote {
+    border-left: 3px solid color-mix(in srgb, var(--db-primary, #1467e3) 55%, transparent);
+    background: color-mix(in srgb, var(--db-muted, #eee) 30%, transparent);
+    border-radius: 0 8px 8px 0;
+    padding: 8px 14px;
+    margin: 10px 0;
+    color: color-mix(in srgb, var(--db-fg, #333) 82%, var(--db-muted-fg, #999));
+  }
+  a {
+    color: var(--db-primary, #1467e3);
+    text-decoration: none;
+    border-bottom: 1px solid transparent;
+    transition: border-color 0.14s;
+    &:hover {
+      border-bottom-color: currentColor;
+    }
+  }
+  hr {
+    border: 0;
+    border-top: 1px solid var(--db-border, #ddd);
+    margin: 16px 0;
+  }
+  img {
+    border-radius: 10px;
+  }
+  strong {
+    font-weight: 600;
+  }
+}

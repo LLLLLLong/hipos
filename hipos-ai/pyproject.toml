@@ -1,0 +1,78 @@
+[project]
+name = "src"
+version = "1.0.0"
+description = "hipos AI 开发脚手架 — 全栈 AI 应用后端引擎"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "hipos Team" }]
+
+dependencies = [
+    "fastapi[standard]>=0.115.0",
+    "uvicorn[standard]>=0.34.0",
+    "pydantic>=2.0",
+    "pydantic-settings>=2.0",
+    "sqlalchemy[asyncio]>=2.0",
+    "asyncpg>=0.29.0",
+    "alembic>=1.14.0",
+    "openai>=2.0",
+    "httpx>=0.28.0",
+    "sse-starlette>=2.0",
+    "python-jose[cryptography]>=3.3.0",
+    "bcrypt>=4.0.0",
+    "pyyaml>=6.0",
+    "qdrant-client>=1.10.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+    "pytest>=8.0",
+    "pytest-asyncio>=0.25.0",
+]
+# 数据分析 Agent 演示依赖：沙箱出图需要。不装则模型自动降级为纯文本/SVG（图不落 PNG）
+demo = [
+    "pandas>=2.0",
+    "matplotlib>=3.8",
+    "openpyxl>=3.1",  # xlsx 读取引擎（pandas read_excel 依赖）
+    "xlrd>=2.0",      # xls 旧格式读取引擎（openpyxl 不支持 .xls）
+]
+# 预留依赖（V1.1 阶段再加）：
+#   redis (缓存)
+# 说明：asyncpg 已启用（PostgreSQL 生产驱动，2026-08-28 切库引入）；langgraph 未采用（ReAct/Supervisor 自研）；passlib 未用（bcrypt 已覆盖密码哈希）；python-jose 已是当前依赖
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "N", "UP", "B", "C4"]
+
+[tool.ruff.lint.per-file-ignores]
+# FastAPI 惯例：Depends()/Query() 等作为默认参数（非 bug）
+"src/api/**" = ["B008"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["src"]
+
+[tool.mypy]
+strict = true
+# 对齐实际运行环境（Python 3.14）：numpy 2.5.2 的 pyi 需 3.12+ 语法，mypy 按 3.10 解析会阻断全部检查
+python_version = "3.14"
+
+[[tool.mypy.overrides]]
+# 可选依赖：运行时动态检测，未打包进 pyproject 硬依赖
+module = ["litellm", "pypdf", "docx", "xlrd", "openpyxl"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project.scripts]
+hipos = "src.cli.main:main"
