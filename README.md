@@ -1,4 +1,4 @@
-# hipos AI · 全栈 AI 应用开发脚手架
+# Hipos AI · 开发脚手架
 
 
 <!-- CI 徽章：push 到 GitHub 后生效，将 <your-github-username> 替换为实际仓库地址 -->
@@ -143,9 +143,6 @@ docker-compose up -d      # PostgreSQL + backend + frontend（Qdrant 可选）
 - **防御**：25 个提示词注入模式检测、敏感数据脱敏、输入长度上限、限流
 - **可观测**：审计日志 + Token 用量统计 + 全链路日志（Sentry 可选）
 
-## 质量门禁
-
-CI（GitHub Actions）全绿：后端 `ruff` + `mypy`（strict）+ `pytest`，前端 `biome` + `tsc`（strict）+ `vitest`。
 
 ## 🤝 参与贡献
 
