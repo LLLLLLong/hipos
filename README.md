@@ -67,6 +67,16 @@ hipos 的数据分析定位清晰：**不替代数仓，而是把数据变成「
 
 边界明确：海量数据的采集、数仓建模与实时计算交给成熟大数据平台，hipos 在其上做检索、问答、可视化与治理，通过 API 与既有数据生态衔接。
 
+<img width="2549" height="1352" alt="微信图片_20260909164517_67_2" src="https://github.com/user-attachments/assets/96036253-ea4b-455f-94a9-88c73eb6f8bf" />
+
+<img width="2549" height="1352" alt="微信图片_20260909164430_64_2" src="https://github.com/user-attachments/assets/62d7fdaf-56f6-4b32-bd8a-e5678977bdf5" />
+
+<img width="2549" height="1352" alt="微信图片_20260909164444_65_2" src="https://github.com/user-attachments/assets/d58be476-e8a1-4543-acb1-3915f310276f" />
+
+<img width="2549" height="1352" alt="微信图片_20260909164459_66_2" src="https://github.com/user-attachments/assets/348111fa-ea0d-446c-916e-021b268561c7" />
+
+
+
 ## 技术栈
 
 | 端 | 技术 |
@@ -141,6 +151,10 @@ CI（GitHub Actions）全绿：后端 `ruff` + `mypy`（strict）+ `pytest`，�
 ## 🤝 参与贡献
 
 欢迎提交 issue 与 PR。开发环境搭建、架构说明见，提交规范见 [CONTRIBUTING.md](CONTRIBUTING.md)；发现安全问题请通过 [SECURITY.md](SECURITY.md) 中的渠道报告，请勿公开披露。
+
+<img width="820" height="1225" alt="微信图片_20260909164854_69_394" src="https://github.com/user-attachments/assets/52d15fdd-66b4-437e-aada-8fb29b599f26" />
+
+
 
 ## 🙏 致谢
 
