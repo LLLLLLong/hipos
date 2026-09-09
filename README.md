@@ -1,6 +1,5 @@
 # hipos AI · 全栈 AI 应用开发脚手架
 
-> 把全栈 AI 应用的开发周期从「周级别」压缩到「小时级别」。
 
 <!-- CI 徽章：push 到 GitHub 后生效，将 <your-github-username> 替换为实际仓库地址 -->
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
