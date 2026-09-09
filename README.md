@@ -3,7 +3,6 @@
 > 把全栈 AI 应用的开发周期从「周级别」压缩到「小时级别」。
 
 <!-- CI 徽章：push 到 GitHub 后生效，将 <your-github-username> 替换为实际仓库地址 -->
-![CI](https://github.com/<your-github-username>/hipos/actions/workflows/ci.yml/badge.svg)
 ![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)
 
 **hipos** 是一套开箱即用的全栈 AI 应用脚手架：**Python 3.10+ / FastAPI 后端** + **React 19 / Umi Max 4 / antd v6 前端**，内置企业级 AI 应用所需的基础设施——SSE 流式对话、RAG 知识库、ReAct Agent + Supervisor 多 Agent 编排、Workflow 执行器、RBAC 权限、提示词注入防御，并配套 Python SDK 与命令行工具。
