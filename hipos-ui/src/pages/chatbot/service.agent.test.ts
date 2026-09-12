@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { OpenAIChatProvider } from '@ant-design/x-sdk';
-import { AgentChatProvider, parseAgentStep } from './service';
+import { AgentChatProvider, isContentReset, parseAgentStep } from './service';
 import type { AgentStep } from './data';
 
 describe('parseAgentStep（Agent 模式 SSE 轨迹解析）', () => {
@@ -47,6 +47,33 @@ describe('parseAgentStep（Agent 模式 SSE 轨迹解析）', () => {
     ).toBeUndefined();
     expect(parseAgentStep('[DONE]')).toBeUndefined();
     expect(parseAgentStep('not-json')).toBeUndefined();
+  });
+});
+
+describe('content_reset（工具轮末清空正文区）', () => {
+  it('isContentReset 仅识别 content_reset 事件', () => {
+    expect(isContentReset('{"type":"content_reset","seq":2}')).toBe(true);
+    expect(isContentReset('{"type":"tool_call","seq":1,"tool":"x"}')).toBe(false);
+    expect(isContentReset('[DONE]')).toBe(false);
+    expect(isContentReset('not-json')).toBe(false);
+  });
+
+  it('transformMessage 收到 content_reset 清空正文，保留 thinkContent/steps', () => {
+    const provider = new AgentChatProvider({ request: { manual: true } } as never);
+    let msg: Record<string, unknown> = {};
+    const feed = (data: string) => {
+      msg = provider.transformMessage({ originMessage: msg, chunk: { data } });
+      return msg;
+    };
+    feed('{"type":"think","seq":1,"text":"先读数据"}');
+    feed('{"type":"tool_call","seq":2,"tool":"python_exec","arguments":{}}');
+    // 模拟工具轮旁白已流入正文
+    msg = { ...msg, content: "I'll read the file." };
+    // content_reset → 正文撤掉，思考/工具轨迹保留
+    feed('{"type":"content_reset","seq":3}');
+    expect(msg.content).toBe('');
+    expect(msg.thinkContent).toBe('先读数据');
+    expect(msg.steps).toHaveLength(1);
   });
 });
 

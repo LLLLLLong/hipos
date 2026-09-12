@@ -66,6 +66,19 @@ export function parseAgentStep(dataLine: string): AgentStep | undefined {
 }
 
 /**
+ * 判定 SSE data 行是否为「清空正文区」事件（后端工具轮末补发，type=content_reset）。
+ * 工具轮的模型过程旁白已作正文实时下行，轮末判定为工具轮后补发此事件；前端据此撤掉
+ * 已渲染的旁白（真实推理/工具轨迹在 thinkContent/steps，不丢信息）。
+ */
+export function isContentReset(dataLine: string): boolean {
+  try {
+    return (JSON.parse(dataLine) as { type?: unknown }).type === 'content_reset';
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 解析 SSE budget 事件 data 行 → ChatBudget；非 budget 事件返回 undefined。
  * 对齐后端 chat.py `_budget_sse` 载荷：{type:'budget', used, limit, remaining, over_limit, warn}。
  */
@@ -111,6 +124,15 @@ export class AgentChatProvider extends OpenAIChatProvider {
     if (budget) {
       // 预算事件不参与消息累积：回调上报后按父类透传（父类对该行无 choices → 消息不变）
       this.onBudget?.(budget);
+    }
+    if (isContentReset(dataLine)) {
+      // 清空正文区：撤掉工具轮已流入的过程旁白，保留已累积的思考/工具轨迹
+      return {
+        content: '',
+        role: origin?.role || 'assistant',
+        steps: origin?.steps || [],
+        thinkContent: origin?.thinkContent,
+      };
     }
     const step = parseAgentStep(dataLine);
     if (step) {

@@ -306,7 +306,8 @@ async def _agent_event_stream(
     模型每产出一个 content 增量经 on_content 回调立即下行（正文逐字出现）；reasoner
     每轮 reasoning_content 增量经 on_reasoning_delta 以 think 事件边生成边下行（思考区
     逐字出现，ReActAgent 轮末不再活发整块 reasoning）；工具动作由 ReActAgent 轮末经
-    on_step 派发。任务结束不再整段重发正文（避免重复）。
+    on_step 派发。工具轮的过程旁白已随正文实时下行，轮末判定为工具轮时补发 content_reset
+    事件清空正文区（type=content_reset，无正文负载；思考轨迹不动）。任务结束不再整段重发正文。
     产物复制到持久目录后，临时工作区在流结束（含异常）后清理。
 
     Args:
@@ -332,10 +333,11 @@ async def _agent_event_stream(
     think_seconds: float | None = None
     try:
         events_seq = 0
+        body_dirty = False  # 自上次清空后是否有正文增量流入（工具轮旁白需撤）
 
         async def _on_step(step: dict[str, Any]) -> None:
             """单步 ReAct 轨迹实时派发（不补合成思考文案，思考区只展示真实推理段）。"""
-            nonlocal events_seq, thought_seen, think_seconds
+            nonlocal events_seq, thought_seen, think_seconds, body_dirty
             action = step.get("action")
             if action == "think":
                 if not thought_seen:
@@ -347,12 +349,22 @@ async def _agent_event_stream(
             for ev in _agent_trace_events([step], [], start_seq=events_seq):
                 events_seq += 1
                 await events_q.put(ev)
+            # 工具轮判定（tool_call 步即轮末判定点，轮类型增量到达时无法预知）：该轮模型
+            # 叙述已作正文实时下行，补发清空事件撤掉正文区的过程旁白（真实推理/工具轨迹
+            # 仍在思考区，不丢信息）；最终结论随后在干净正文上逐字出现，打字机效果不受损。
+            # 放在工具事件之后：此刻 steps 已非空，无 reasoning 路径清空不会瞬时误挂等待面板。
+            if action == "tool_call" and body_dirty:
+                body_dirty = False
+                events_seq += 1
+                await events_q.put(_sse_event("content_reset", events_seq))
 
         async def _on_content(delta: str) -> None:
             """正文内容增量实时下行：前端正文区随生成逐字出现，与轨迹事件按序交织。"""
-            nonlocal think_seconds
+            nonlocal think_seconds, body_dirty
             if delta and thought_seen and think_seconds is None:
                 think_seconds = time.monotonic() - request_started
+            if delta:
+                body_dirty = True
             await events_q.put(_sse_chunk(chunk_id, delta))
 
         async def _on_reasoning_delta(delta: str) -> None:

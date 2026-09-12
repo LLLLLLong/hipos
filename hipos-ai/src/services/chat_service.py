@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from src.agent.chart_renderer import render_digest_charts
-from src.agent.react_agent import ReActAgent
+from src.agent.react_agent import SYNTHETIC_ANSWERS, ReActAgent
 from src.agent.sandbox import workspace_var
 from src.agent.tools import register_analysis_tools
 from src.core.guardrails import guard
@@ -467,35 +467,76 @@ def _analysis_system_prompt() -> str:
     渲染（不再让模型跑 matplotlib 轮，省掉出图思考与执行的关键路径耗时）。收敛规则
     是核心：分析并给出结论后必须立即收尾，禁止反复调用工具。实测发现模型会空转满
     迭代上限，故显式限定工具次数与「算完即结束」。
+
+    维度覆盖：出图上限只有 3 张（chart_renderer._MAX_CHARTS），早期提示词的软措辞
+    （「希望以图表呈现的关键序列」）让模型只报一两个维度。这里改为硬要求先勘察字段
+    清单、再穷举全部有意义的分类维度；覆盖靠「同一次 python_exec 内批量算完」换取，
+    不靠放宽收敛——放宽收敛会重新引入上述空转问题。
+
+    基数控制：穷举维度会诱发另一个极端——模型把 value_counts() 的几十上百行原样入图。
+    渲染器不做归并：11~50 个元素直接画满（标签互相压死），>50 个则被 _downsample 等距
+    抽样成排名跳跃的假轮廓。图与表据此分工：图侧汇总到 ≤10 组（求可读），表侧列全量
+    取值（求不缺）。
+
+    ⚠️「汇总」必须与「截取」区分开：TOP 9 + 「其他」在数值上是完整的（其他 = 剩余
+    全部之和），但措辞若不到位，模型会理解为「只取前 9 名」而丢数据。故显式要求模型
+    打印「各分组合计 == 全局合计」自校验——让完整性可验证，不靠模型自觉。
     """
     return (
         "你是数据分析 Agent。工作区已挂载到沙箱，数据文件用相对路径读取。\n"
         "执行流程：\n"
         "1. 数据文件是 CSV/纯文本时用 file_read 读取；是 Excel（.xlsx/.xls）时"
         "不要 file_read（file_read 无法解析二进制），直接用 python_exec 调 pd.read_excel\n"
-        "2. 用 python_exec 一次完成分析：读取数据 → 统计、聚合、打印关键结果\n"
+        "2. 用 python_exec 一次完成分析（全部子步骤合并在同一次调用内，不要拆成多轮）：\n"
+        "   2.1 先勘察字段清单：打印全部列名、dtype、非空计数，并对每个类别型字段打印"
+        "取值与频次（df[列].value_counts()）——先看清数据有哪些维度再动手分析\n"
+        "   2.2 再对每一个有意义的分类维度（地区/品类/状态/渠道/时间粒度等）逐一聚合，"
+        "数值字段做求和/均值/占比，并打印全部结果\n"
+        "   - 覆盖要求：字段清单里出现过的分类维度都要有对应聚合结果，"
+        "禁止只看一两个维度就收尾；维度多就多算几组，但仍在同一次 python_exec 内算完\n"
+        "   - 汇总而非截取（关键，别理解错）：图里的每个分组都必须是「汇总全部数据」"
+        "得到的，不是从数据里挑一部分出来画。真实分类维度若取值 > 10，按数值降序取 "
+        "TOP 9，其余合并为一行「其他」——「其他」= 其余全部取值之和（数值相加、"
+        "占比相加），不是丢弃；必须打印校验「各分组合计 == 全局合计」确认零丢失\n"
+        "   - 唯一标识字段（订单号/ID/客户名等，取值数≈行数）无法归并成分组，"
+        "不参与分组统计，只用于计数（订单数、去重客户数）；时间维度先按月/周聚合\n"
         "3. 希望以图表呈现的关键序列，在分析代码里一并写入工作区 report_data.json"
         "（这是唯一出图途径，不要为出图额外调用 python_exec 跑 matplotlib）：\n"
         '   {"series": {"<图表键>": {"type": "bar|line|pie", '
         '"x": ["标签1", ...] 或 [1, 2, 3], "y": [数值, ...], "title": "中文标题"}}}\n'
         "   - type 三选一：bar 柱状 / line 折线 / pie 饼图；x 为横轴或标签序列，"
-        "y 为对应数值序列（y 非空、长度≤50，两者需对齐）\n"
-        "   - 一个键一张图，最多写 3 个键；图表由系统读取该文件统一渲染，"
-        "分析代码里不要再自行保存任何图片文件\n"
+        "y 为对应数值序列（y 非空、两者需对齐）\n"
+        "   - 元素上限（决定图能不能读，必须遵守）：单系列最多 10 个点——柱状/折线图的 "
+        "x 取值数 ≤ 10，饼图类别数 ≤ 6（超过 6 类改用柱状图）；每个点都必须是汇总值，"
+        "各点合计要等于全量（用上面的 TOP 9 + 其他 即满足）\n"
+        "   - 一个键一张图，最多写 3 个键（挑信息量最大的 3 个维度，其余维度不进图）；"
+        "图表由系统读取该文件统一渲染，分析代码里不要再自行保存任何图片文件\n"
         "   - 沙箱禁止使用 open，写文件请用库级方法，示例：\n"
         '   from pathlib import Path; import json\n'
         '   Path("report_data.json").write_text(\n'
         '       json.dumps({"series": {...}}, ensure_ascii=False), encoding="utf-8")\n'
         "4. 综合数据与图表摘要，用中文给出结论，直接作为最终回答返回\n"
+        "   - 结论必须覆盖 2.2 算出的全部维度：进了图的维度可简述，未进图的维度"
+        "（受 3 张上限所限）也要用 Markdown 表格逐条列出，禁止因未出图就省略维度、"
+        "只报图上那一两种数据\n"
+        "   - 图与表分工：图 = 汇总后的 ≤10 组（求可读），表 = 完整数据（求不缺）——"
+        "每个维度用 Markdown 表格（| 取值 | 数值 | 占比 |）把该维度的全部取值列全，"
+        "不截断、不省略、不归并成「其他」；取值过多时按维度拆成多张小表，"
+        "但禁止只给 TOP N 就收尾\n"
         "收敛规则（必须遵守）：\n"
         "- 出图并得出结论后立即返回最终回答，禁止再调用任何工具\n"
         "- 首次工具调用即一次性读全所需数据（文件读尽、关键字段一次看全），"
         "后续统计/聚合/出图合并进尽量少的轮次，一次文档分析目标 2 轮内完成"
         "（读一次 + 算/图一次），禁止频繁小步、单点式调用\n"
+        "- 维度覆盖 ≠ 多轮调用：要求的是在同一次 python_exec 里批量算完全部维度，"
+        "覆盖变广但轮次不变——不以「多覆盖」为由增加调用轮次\n"
         "- 每次工具调用尽量一步到位，不要重复执行相同操作或反复验证\n"
         "- 工具调用总数控制在 5 次以内，超出即直接给出结论结束\n"
-        "- 正文纪律：只在最后一步给出完整结论，工具执行轮次之间不要输出任何正文文字，"
-        "禁止「我先读取文件」「现在开始统计/分析」「让我确认一下」之类过程旁白与过渡语\n"
+        "- 正文纪律（最重要，必须严格遵守）：全程只使用中文叙述，工具执行轮的说明也不例外；"
+        "只在最后一步给出完整结论，工具执行轮次之间不要输出任何正文文字——"
+        "禁止「我先读取文件」「现在开始统计/分析」「让我确认一下」以及 "
+        '"I\'ll read the file" / "Let me analyze" / "Now I\'ll run the code" 等中英文'
+        "过程旁白与过渡语，禁止任何对自身动作的解说\n"
         "- 需抽取/归纳文档中的枚举型条目（规则、时限、分类、清单、例外情形等）时，"
         "读全原文后逐条穷举、不得漏项，含大促、预售等例外与附注条款（同类规则可合并陈述，"
         "但不可因相似而省略具体条目）\n"
@@ -583,9 +624,9 @@ async def run_agent_chat(
             None（非流式调用方）时保持原行为：整块 reasoning 经 on_step 派发。
 
     Returns:
-        tuple: (全程叙述转录, ReAct 轨迹, 临时工作区路径, 产物文件列表)。
-            content 转录 = 各轮模型文本增量拼接（含「我先读取文件…」过渡语）供落库；
-            转录为空（全程无 content 增量）时退回 agent 最终文本，避免空正文。
+        tuple: (落库正文, ReAct 轨迹, 临时工作区路径, 产物文件列表)。
+            content = agent 最终结论（干净，不含工具轮过程旁白）；最终结论为空时
+            回退各轮 content 增量拼接，避免空正文。
             成功时工作区由调用方负责清理；异常时内部清理并抛出固定 500。
     """
     register_analysis_tools()
@@ -712,8 +753,15 @@ async def run_agent_chat(
             tool_logging={"source": "chat", "user_id": user.id},
         )
         answer, _, steps = await agent.run(user_input=user_input, system_prompt=system_prompt)
-        # 转录为空（全程无 content 增量但 agent 返回了文本）→ 退回最终文本避免空正文
-        content_text = "".join(transcript_parts) or answer
+        # 合成终止文案（耗尽迭代 / 被暂停）非模型产出、未经流式下发：正文区已停在最后一次
+        # content_reset 后的空白，而下面落库用的正是 answer → 前端空气泡、刷新后文字又出现。
+        # 此处补发一次正文，保证「前端所见 == 落库内容」。
+        if on_content is not None and answer in SYNTHETIC_ANSWERS:
+            await on_content(answer)
+        # 正文落库口径 = agent 返回的最终结论（干净）：transcript_parts 含各工具轮的过程
+        # 旁白（如「I'll read the Excel file…」），拼接会把旁白与结论无分隔粘连焊进正文。
+        # 仅最终结论为空（如全轮只调工具无收尾文本）才回退转录，保留「防空正文」兜底。
+        content_text = answer or "".join(transcript_parts)
         # 摘要图渲染：模型分析轮写入的 report_data.json → 系统模板渲染 PNG 落回工作区，
         # 随后 _scan_artifacts 按 *.png 自动拾取进 artifacts（走既有持久化 + artifact SSE
         # 链路，含历史重放）。渲染是最后一段短串行，失败 = 无图，绝不影响正文与主流程。

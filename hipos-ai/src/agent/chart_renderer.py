@@ -78,12 +78,19 @@ def _load_digest(workspace: Path) -> dict[str, Any]:
 
 
 def _configure_fonts() -> None:
-    """注入中文字体（微软雅黑优先，与沙箱绘图同套）并允许负号字形。
+    """注入中文字体（与沙箱绘图同套候选表）并允许负号字形。
 
-    字体缺失时 matplotlib 自动回退默认字体并告警（不抛），符合静默降级约定。
+    候选表跨平台：Windows 命中雅黑/黑体，Linux 容器命中文泉驿（见 Dockerfile 装的
+    fonts-wqy-zenhei）。全缺时 matplotlib 自动回退默认字体并告警（不抛），符合静默降级约定。
     """
     assert plt is not None
-    plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
+    plt.rcParams["font.sans-serif"] = [
+        "Microsoft YaHei",
+        "SimHei",
+        "WenQuanYi Zen Hei",
+        "Noto Sans CJK SC",
+        "DejaVu Sans",
+    ]
     plt.rcParams["axes.unicode_minus"] = False
 
 

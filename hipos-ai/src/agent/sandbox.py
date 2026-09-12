@@ -34,10 +34,13 @@ _FORBIDDEN_NAMES = {"__import__", "open"}
 _ARTIFACT_SUFFIXES = (".png", ".svg", ".py")
 
 # 中文字体兜底：模型绘图代码常不设 rcParams，matplotlib 默认 DejaVu Sans 无中文字形，
-# 图内中文标题/轴标签/图例会渲染成方块；unicode_minus 不关则负号同样缺失字形
+# 图内中文标题/轴标签/图例会渲染成方块；unicode_minus 不关则负号同样缺失字形。
+# 候选表必须跨平台：Windows 命中雅黑/黑体，Linux 容器命中文泉驿（见 Dockerfile 装的
+# fonts-wqy-zenhei）——只写 Windows 字体名会让容器静默落到 DejaVu Sans 继续渲染方块。
 _FONT_BOOTSTRAP = (
     "import matplotlib\n"
-    "matplotlib.rcParams['font.sans-serif'] = ['Microsoft YaHei', 'SimHei', 'DejaVu Sans']\n"
+    "matplotlib.rcParams['font.sans-serif'] = "
+    "['Microsoft YaHei', 'SimHei', 'WenQuanYi Zen Hei', 'Noto Sans CJK SC', 'DejaVu Sans']\n"
     "matplotlib.rcParams['axes.unicode_minus'] = False\n"
 )
 

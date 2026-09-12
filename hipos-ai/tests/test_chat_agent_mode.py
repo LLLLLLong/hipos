@@ -115,7 +115,8 @@ async def test_agent_event_stream_persists_artifacts(monkeypatch, tmp_path):
 async def test_agent_event_stream_interleaves_content_and_tool_events(monkeypatch, tmp_path):
     """正文（on_content 实时下行）与工具事件按真实时序交织，任务结束无整段重发。
 
-    全程叙述逐 token 进正文（含过渡语），工具动作卡在轮末派发；内容只出现一次。
+    工具轮叙述逐 token 进正文（含过渡语），轮末判定为工具轮时补发 content_reset 清空
+    正文区；工具动作卡在轮末派发；最终结论随后在干净正文上出现。
     """
     from src.api.v1 import chat_api
 
@@ -144,7 +145,7 @@ async def test_agent_event_stream_interleaves_content_and_tool_events(monkeypatc
         for step in trace:
             await on_step(step)
         await on_content("分析完成")
-        return ("我先用 python_exec。分析完成", trace, ws, [])
+        return ("分析完成", trace, ws, [])
 
     monkeypatch.setattr(chat_api, "run_agent_chat", _fake_run_agent_chat)
     monkeypatch.setattr(chat_api, "persist", _fake_persist)
@@ -184,6 +185,10 @@ async def test_agent_event_stream_interleaves_content_and_tool_events(monkeypatc
     ]
     assert types.index("content") < tool_call_idx < tool_result_idx
     assert real_content == ["我先用", " python_exec。", "分析完成"]
+    # 工具轮判定后补发 content_reset（撤正文旁白），落在工具事件之间、仅一次
+    reset_idx = types.index("content_reset")
+    assert types.count("content_reset") == 1
+    assert tool_call_idx < reset_idx < tool_result_idx
     tool_calls = [c for c in parsed if c.get("type") == "tool_call"]
     assert tool_calls[0]["tool"] == "python_exec"
     # 正文只出现一次：拼接 = 全程叙述，结尾无整段 answer 重发尾巴（无第 4 段正文）
@@ -193,8 +198,8 @@ async def test_agent_event_stream_interleaves_content_and_tool_events(monkeypatc
     # stop chunk 结尾（携带空正文与 finish_reason）
     stop = [c for c in parsed if c.get("object") == "chat.completion.chunk"][-1]
     assert stop["choices"][0]["finish_reason"] == "stop"
-    # persist content 为全程叙述转录（含过渡语），think 只含 trace 中 think 步骤（此处无）
-    assert persisted["content"] == "我先用 python_exec。分析完成"
+    # persist content 为 agent 干净结论（不含工具轮过渡语）；此处 trace 无 think 步骤
+    assert persisted["content"] == "分析完成"
     assert not persisted["think_content"]
     # 质量归属：agent 模式 persist 透传 model + agent="analysis"
     assert persisted["model"] == "deepseek-v4-flash"
@@ -471,7 +476,8 @@ async def test_run_agent_chat_streams_plan_deltas_live(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_run_agent_chat_streams_round_content_live(monkeypatch, tmp_path):
-    """ReAct 每轮模型文本增量经 on_content 逐段实时外发（不攒整轮），answer=转录拼接。"""
+    """ReAct 每轮模型文本增量经 on_content 逐段实时外发（不攒整轮）；
+    answer=agent 干净结论，工具轮过渡语不落正文。"""
     from src.services import chat_service
 
     captured: dict[str, Any] = {}
@@ -535,14 +541,97 @@ async def test_run_agent_chat_streams_round_content_live(monkeypatch, tmp_path):
     assert received == [
         "我先用", " file_read 读取数据。", "综合结果，", "分析完成。",
     ]
-    # 返回 answer = 全程叙述转录（跨轮拼接）
-    assert answer == "我先用 file_read 读取数据。综合结果，分析完成。"
+    # 返回 answer = agent 干净结论（不含工具轮过渡语「我先用 file_read…」，不落正文）
+    assert answer == "分析完成。"
     # 轨迹首段仍是完整方案 think（前置方案不受影响）
     assert trace_out[0] == {"action": "think", "detail": plan_full}
     # 正文实时外发时抑制轮叙事双记（record_round_text_as_think=False）
     assert captured["kwargs"]["record_round_text_as_think"] is False
     assert workspace == tmp_path
     assert artifacts == []
+
+
+@pytest.mark.asyncio
+async def test_run_agent_chat_falls_back_to_transcript_when_answer_empty(monkeypatch, tmp_path):
+    """agent 最终结论为空（如全轮只调工具无收尾文本）→ 回退各轮 content 增量拼接，防空正文。"""
+    from src.services import chat_service
+
+    captured: dict[str, Any] = {}
+
+    class _FakeStreamGateway:
+        async def stream(self, messages, **kw):
+            yield {"type": "content", "delta": "只调了工具"}
+            yield {"type": "done", "content": "只调了工具"}
+
+    class _FakeAgent:
+        def __init__(self, **kw: Any) -> None:
+            captured["kwargs"] = kw
+
+        async def run(self, user_input, system_prompt=""):
+            await captured["kwargs"]["llm_call"](messages=[], model="deepseek-v4-flash")
+            return "", 1, []
+
+    async def _fake_plan_analysis(*a, **k):
+        return ""
+
+    monkeypatch.setattr(chat_service, "_plan_analysis", _fake_plan_analysis)
+    monkeypatch.setattr(chat_service, "ReActAgent", _FakeAgent)
+    monkeypatch.setattr(chat_service, "register_analysis_tools", lambda: None)
+    monkeypatch.setattr(chat_service, "EnhancedGateway", lambda db=None: _FakeStreamGateway())
+    monkeypatch.setattr("tempfile.mkdtemp", lambda **kw: str(tmp_path))
+
+    request = ChatRequest(messages=[{"role": "user", "content": "分析"}])
+    answer, _, _, _ = await chat_service.run_agent_chat(
+        request, db=object(), model="deepseek-v4-flash", user=SimpleNamespace(id="u1"),
+    )
+    assert answer == "只调了工具"
+
+
+@pytest.mark.asyncio
+async def test_run_agent_chat_reechoes_synthetic_answer_live(monkeypatch, tmp_path):
+    """合成终止文案（耗尽迭代 / 被暂停）非模型产出、未经流式下发：正文区停在最后一次
+    content_reset 后的空白，而落库用 answer → 前端空气泡、刷新后文字又出现。须补发正文。
+
+    反向也必须守住：模型产出的结论已由 _llm_call 逐字流式下发，重发会让正文出现重复尾巴。
+    """
+    from src.agent.react_agent import LIMIT_ANSWER, PAUSED_ANSWER
+    from src.services import chat_service
+
+    async def _fake_plan_analysis(*a, **k):
+        return ""
+
+    monkeypatch.setattr(chat_service, "_plan_analysis", _fake_plan_analysis)
+    monkeypatch.setattr(chat_service, "register_analysis_tools", lambda: None)
+    monkeypatch.setattr(chat_service, "EnhancedGateway", lambda db=None: None)
+    monkeypatch.setattr("tempfile.mkdtemp", lambda **kw: str(tmp_path))
+
+    streamed: list[str] = []
+
+    async def _on_content(delta):
+        streamed.append(delta)
+
+    request = ChatRequest(messages=[{"role": "user", "content": "分析"}])
+
+    async def _run(answer_text: str) -> tuple[str, str]:
+        """跑一次 agent 编排，返回 (落库文本, 实际下发到正文的文本)。"""
+
+        class _Agent:
+            async def run(self, user_input, system_prompt=""):
+                return (answer_text, 1, [])
+
+        monkeypatch.setattr(chat_service, "ReActAgent", lambda **kw: _Agent())
+        streamed.clear()
+        answer, _, _, _ = await chat_service.run_agent_chat(
+            request, db=object(), model="deepseek-v4-flash",
+            user=SimpleNamespace(id="u1"), on_content=_on_content,
+        )
+        return answer, "".join(streamed)
+
+    # 模型产出的结论已流式下发：不得重发（防正文重复尾巴）
+    assert await _run("分析完成") == ("分析完成", "")
+    # 合成文案未经流式：两条终止路径都必须补发，使前端所见 == 落库内容
+    assert await _run(LIMIT_ANSWER) == (LIMIT_ANSWER, LIMIT_ANSWER)
+    assert await _run(PAUSED_ANSWER) == (PAUSED_ANSWER, PAUSED_ANSWER)
 
 
 @pytest.mark.asyncio
@@ -616,7 +705,8 @@ async def test_run_agent_chat_streams_reasoning_deltas_live(monkeypatch, tmp_pat
     # 推理实时外发时抑制轮末整块活发（stream_reasoning_live=True），正文实时外发同时抑制轮叙事双记
     assert captured["kwargs"]["stream_reasoning_live"] is True
     assert captured["kwargs"]["record_round_text_as_think"] is False
-    assert answer == "".join(content_pieces)  # 转录仅拼正文，reasoning 不进正文
+    # answer = agent 干净结论；reasoning 不进正文，工具轮正文过渡语也不落正文
+    assert answer == "分析完成。"
     assert workspace == tmp_path
     assert artifacts == []
 
@@ -667,56 +757,67 @@ async def test_react_agent_stream_reasoning_live_flag(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_react_agent_round_text_think_flag(monkeypatch):
-    """record_round_text_as_think：默认 True 保留工具调用前叙述的 think，False 抑制。
+    """record_round_text_as_think 控制轮叙事是否**活发**为 think 事件，不控制是否落 trace。
 
-    直接实例化真实 ReActAgent + 注入假 llm_call，断言轨迹（reasoning/answer 逻辑不受影响）。
+    True（默认）：活发 on_step + 落 trace。False（正文已实时外发）：不再活发防与正文重复
+    闪现，**但仍须落 trace**——该叙述会在轮末被 content_reset 从正文清空，而落库只取最终
+    结论，不落 trace 即彻底不可恢复（活发与写 trace 是两件事，同 stream_reasoning_live）。
     """
     from src.agent import react_agent as ra_module
     from src.agent.react_agent import ReActAgent
-
-    calls = 0
-
-    async def _fake_llm(messages, **kw):
-        nonlocal calls
-        calls += 1
-        if calls == 1:  # 第 1 轮：自述意图 + 工具调用
-            return {
-                "role": "assistant",
-                "content": "我先读取文件",
-                "tool_calls": [{
-                    "id": "t1",
-                    "function": {
-                        "name": "file_read",
-                        "arguments": '{"path": "data.csv"}',
-                    },
-                }],
-            }
-        return {"role": "assistant", "content": "分析完成"}  # 第 2 轮：最终文本
 
     async def _fake_invoke(name, arguments):
         return "a,b\n1,2\n"
 
     monkeypatch.setattr(ra_module.registry, "invoke", _fake_invoke)
 
-    text_t, _, trace_t = await ReActAgent(
-        model="deepseek-v4-flash", llm_call=_fake_llm,
-    ).run(user_input="分析 data.csv")
-    assert text_t == "分析完成"
-    assert any(
-        s.get("action") == "think" and s.get("detail") == "我先读取文件"
-        for s in trace_t
-    )
+    async def _run(record_round_text_as_think: bool) -> tuple[str, list, list]:
+        """跑一轮完整 agent（叙事 → 工具 → 最终文本），返回 (文本, trace, 已活发步骤)。"""
+        calls = 0
 
-    calls = 0
-    text_f, _, trace_f = await ReActAgent(
-        model="deepseek-v4-flash", llm_call=_fake_llm,
-        record_round_text_as_think=False,
-    ).run(user_input="分析 data.csv")
+        async def _fake_llm(messages, **kw):
+            nonlocal calls
+            calls += 1
+            if calls == 1:  # 第 1 轮：自述意图 + 工具调用
+                return {
+                    "role": "assistant",
+                    "content": "我先读取文件",
+                    "tool_calls": [{
+                        "id": "t1",
+                        "function": {
+                            "name": "file_read",
+                            "arguments": '{"path": "data.csv"}',
+                        },
+                    }],
+                }
+            return {"role": "assistant", "content": "分析完成"}  # 第 2 轮：最终文本
+
+        emitted: list = []
+
+        async def _on_step(step):
+            emitted.append(step)
+
+        text, _, trace = await ReActAgent(
+            model="deepseek-v4-flash", llm_call=_fake_llm,
+            record_round_text_as_think=record_round_text_as_think,
+            on_step=_on_step,
+        ).run(user_input="分析 data.csv")
+        return text, trace, emitted
+
+    def _has_text(steps: list) -> bool:
+        return any(
+            s.get("action") == "think" and s.get("detail") == "我先读取文件"
+            for s in steps
+        )
+
+    text_t, trace_t, emitted_t = await _run(True)
+    assert text_t == "分析完成"
+    assert _has_text(emitted_t) and _has_text(trace_t)  # 默认档：活发 + 落 trace
+
+    text_f, trace_f, emitted_f = await _run(False)
     assert text_f == "分析完成"
-    assert not any(
-        s.get("action") == "think" and s.get("detail") == "我先读取文件"
-        for s in trace_f
-    )
+    assert not _has_text(emitted_f)  # 正文已实时外发：不活发，防重复闪现
+    assert _has_text(trace_f)  # 但仍落 trace，供落库与历史重放（防轮末被清后丢失）
 
 
 # ── 附件注入 ────────────────────────────────────────────

@@ -40,6 +40,14 @@ _FILE_READ_REMINDER = (
 )
 
 
+# 合成终止文案：非模型产出，因此不经流式下发。调用方（chat_service agent 模式）
+# 据此识别并补发正文——否则正文区停在最后一次 content_reset 后的空白，而落库用的是
+# 该文案，造成「前端空气泡、刷新后又出现文字」的展示与存档不一致。
+LIMIT_ANSWER = "已达到最大迭代次数，任务可能过于复杂"
+PAUSED_ANSWER = "任务已暂停"
+SYNTHETIC_ANSWERS = (LIMIT_ANSWER, PAUSED_ANSWER)
+
+
 def _to_msg(data: dict[str, Any]) -> SimpleNamespace:
     """把 LLMGateway.generate 的 dict 响应适配为 ReAct 循环可消费的消息对象。
 
@@ -100,10 +108,12 @@ class ReActAgent:
                       不落库。
             on_step: 可选回调，每记录一个轨迹步骤时触发一次
                      （供调用方实时派发 SSE 事件，None 时不触发）。
-            record_round_text_as_think: 工具调用前模型自述的轮叙事文本是否记入 think
-                轨迹。默认 True 保持各复用方现状（叙述作为思考展示）；调用方若已把
-                该叙述经 on_content 实时外发为正文（content），应传 False，避免正文
-                与思考区重复逐字展示同一段文字。
+            record_round_text_as_think: 工具调用前模型自述的轮叙事文本是否**活发**为
+                think 事件（不控制是否落 trace——两种档位都落，供落库/历史重放）。
+                默认 True 保持各复用方现状（叙述作为思考展示并经 on_step 实时外发）；
+                调用方若已把该叙述经 on_content 实时外发为正文（content），应传 False，
+                避免正文与思考区重复逐字展示同一段文字（与 stream_reasoning_live 同口径：
+                活发与写 trace 是两件事）。
             stream_reasoning_live: reasoning_content 是否已由调用方实时逐字下行。
                 True 时（聊天 Agent 经 on_reasoning_delta 边生成边以 think 事件外发）
                 轮末不再经 on_step 活发整块 reasoning，避免思考区重复闪现同一段文字；
@@ -281,7 +291,7 @@ class ReActAgent:
                             "detail": "任务已被用户暂停",
                         })
                         await _db.commit()
-                        return ("任务已暂停", iterations, trace)
+                        return (PAUSED_ANSWER, iterations, trace)
 
             if self.llm_call:
                 resp_dict = await self.llm_call(
@@ -337,13 +347,20 @@ class ReActAgent:
             if msg.tool_calls:
                 # 模型调工具前常先自述意图（GPT/Qwen 工具模式常态）：content 非空时记录为
                 # think 轨迹供思考区逐字展示，而非只塞回上下文；content 空=沉默调工具，不伪造
-                # record_round_text_as_think=False 时该叙述已实时流向正文（content），跳过
-                if self.record_round_text_as_think and msg.content:
-                    await self._record_step(trace, {
+                # record_round_text_as_think=False 时该叙述已实时流向正文（content），故不再活发
+                # 防重复闪现；但仍须落 trace——正文会在轮末 content_reset 被清空、落库只取最终
+                # 结论，不落 trace 则这段叙述彻底不可恢复（同 stream_reasoning_live 的「落 trace
+                # 不活发」处理：活发与写 trace 是两件事）。
+                if msg.content:
+                    round_text_step = {
                         "step": iterations,
                         "action": "think",
                         "detail": msg.content,
-                    })
+                    }
+                    if self.record_round_text_as_think:
+                        await self._record_step(trace, round_text_step)
+                    else:
+                        trace.append(round_text_step)
                 # 添加 assistant 消息（含 tool_calls）
                 tc_list = []
                 for tc in msg.tool_calls:
@@ -420,4 +437,4 @@ class ReActAgent:
             "action": "limit",
             "detail": "达到最大迭代次数",
         })
-        return "已达到最大迭代次数，任务可能过于复杂", iterations, trace
+        return LIMIT_ANSWER, iterations, trace
