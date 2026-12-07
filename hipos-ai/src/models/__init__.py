@@ -34,7 +34,6 @@ from src.models.webhook import Webhook
 from src.models.webhook_delivery import WebhookDelivery
 from src.models.workflow import Workflow
 from src.models.workflow_execution import WorkflowExecution
-from src.models.workflow_job_context import WorkflowJobContext
 from src.models.workflow_trigger import WorkflowTrigger
 
 __all__ = [
@@ -67,7 +66,6 @@ __all__ = [
     "AgentConfig",
     "Workflow",
     "WorkflowExecution",
-    "WorkflowJobContext",
     "Connector",
     "ConnectorAction",
     "ConnectorCall",
