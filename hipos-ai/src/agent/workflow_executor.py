@@ -785,6 +785,15 @@ async def _execute_flow_node(
         # 仅循环容器子节点经 _execute_flow_node 分发到达此分支（顶层/并行容器内
         # awaiting 由 run_one 先行拦截）；容器内不支持人工断点 → 中断报错
         raise _UnsupportedAwaitingError
+    elif ntype == "schedule":
+        # 定时触发节点：调度语义由 workflow_trigger_service 读取，
+        # 执行期仅作为标记节点跳过，不参与业务数据流。
+        return {
+            "node_id": node_id,
+            "type": "schedule",
+            "status": "ok",
+            "result": "定时任务配置",
+        }, None
     elif ntype == "parallel":
         # 并行不再需要特殊节点——扇出模式自动并发执行多出边
         return {

@@ -38,6 +38,7 @@ from src.api.v1.users_api import router as users_router
 from src.api.v1.webhook_api import router as webhook_router
 from src.api.v1.webhook_trigger_api import router as webhook_trigger_router
 from src.api.v1.workflow_api import router as workflow_router
+from src.api.v1.workflow_jobs_api import router as workflow_jobs_router
 
 api_v1_router = APIRouter(prefix="/api/v1")
 
@@ -63,6 +64,7 @@ api_v1_router.include_router(models_router)
 api_v1_router.include_router(menus_router)
 api_v1_router.include_router(notifications_router)
 api_v1_router.include_router(workflow_router)
+api_v1_router.include_router(workflow_jobs_router)
 api_v1_router.include_router(feedback_router)
 api_v1_router.include_router(sa_router)
 api_v1_router.include_router(upload_router)

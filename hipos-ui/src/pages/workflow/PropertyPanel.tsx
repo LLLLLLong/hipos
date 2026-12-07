@@ -2249,6 +2249,66 @@ const PropertyPanel: React.FC<Props> = ({
           </>
         );
       }
+      case 'schedule':
+        return (
+          <>
+            <Section title="基础信息">
+              <Field
+                label="节点名称"
+                value={data.label as string}
+                onChange={(v) => onChange(selectedNode.id, 'label', v)}
+                placeholder="定时任务"
+              />
+            </Section>
+            <Section title="定时配置">
+              <Field
+                label="Cron 表达式"
+                value={(data.cron as string) || '0 9 * * *'}
+                onChange={(v) => onChange(selectedNode.id, 'cron', v)}
+                placeholder="0 9 * * *"
+              />
+              <div
+                style={{ display: 'flex', flexDirection: 'column', gap: 4 }}
+              >
+                <label
+                  htmlFor="pp-schedule-enabled"
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color: 'var(--db-muted-fg)',
+                  }}
+                >
+                  状态
+                </label>
+                <select
+                  id="pp-schedule-enabled"
+                  value={data.enabled === false ? 'false' : 'true'}
+                  onChange={(e) =>
+                    onChange(
+                      selectedNode.id,
+                      'enabled',
+                      e.target.value === 'true',
+                    )
+                  }
+                  style={{ ...FIELD_STYLE, cursor: 'pointer' }}
+                >
+                  <option value="true">启用</option>
+                  <option value="false">停用</option>
+                </select>
+              </div>
+              <div
+                style={{
+                  fontSize: 11,
+                  color: 'var(--db-muted-fg)',
+                  lineHeight: 1.6,
+                }}
+              >
+                按 Cron 表达式定时触发整个流程，例如 0 9 * * * 表示每天
+                09:00。调度器每 60 秒扫描一次；该节点本身不参与业务执行。
+              </div>
+            </Section>
+          </>
+        );
       case 'end':
         return (
           <>

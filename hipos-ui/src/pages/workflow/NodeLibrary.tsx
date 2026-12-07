@@ -5,6 +5,7 @@ import React from 'react';
 
 /** 各节点类型的业务字段默认值 —— 创建节点时显式写入 data，与后端执行器默认值对齐 */
 export const NODE_DEFAULTS: Record<string, Record<string, unknown>> = {
+  schedule: { cron: '0 9 * * *', enabled: true },
   llm: {
     model: 'deepseek-v4-flash',
     temperature: 0.7,
@@ -50,6 +51,14 @@ export const NODE_DEFAULTS: Record<string, Record<string, unknown>> = {
 };
 
 const NODE_TYPES = [
+  {
+    type: 'schedule',
+    category: '触发器',
+    label: '定时任务',
+    icon: '⏰',
+    color: '#0891b2',
+    desc: '按 Cron 定时触发流程',
+  },
   {
     type: 'input',
     category: '流程控制',
@@ -157,6 +166,7 @@ const NODE_TYPES = [
 ];
 
 const CATEGORIES = [
+  { name: '触发器', icon: '⏰' },
   { name: '流程控制', icon: '🔗' },
   { name: 'AI 能力', icon: '🧠' },
   { name: '工具', icon: '🔧' },
