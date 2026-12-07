@@ -46,6 +46,10 @@ const DefaultNode: React.FC<NodeProps> = ({ data, selected }) => {
   };
   const meta = nodeMeta[nodeType] || { color: '#1467e3', name: '节点' };
   const color = meta.color;
+  const isWaitCallback =
+    nodeType === 'connector' &&
+    ((d.mode as string) === 'async_wait' || d.wait_for_callback === true);
+  const subtitle = isWaitCallback ? '等待远程回调' : meta.name;
 
   return (
     <div
@@ -104,7 +108,7 @@ const DefaultNode: React.FC<NodeProps> = ({ data, selected }) => {
             {label}
           </div>
           <div style={{ fontSize: 10, fontWeight: 400, color, marginTop: 2 }}>
-            {meta.name}
+            {subtitle}
           </div>
         </div>
       </div>
@@ -498,12 +502,38 @@ const normalizeNodes = (nodes: Node[]): Node[] =>
     const defaults =
       NODE_DEFAULTS[t] ||
       (t === 'start' ? { inputs: [] } : t === 'end' ? { output_key: '' } : {});
+    const raw = (n.data || {}) as Record<string, any>;
+    let data: Record<string, any> = { ...defaults, ...raw };
+    if (t === 'connector') {
+      // 新结构 mode/callback；旧节点从 async_mode/wait_for_callback 推导
+      const mode =
+        raw.mode === 'sync' || raw.mode === 'async' || raw.mode === 'async_wait'
+          ? raw.mode
+          : raw.wait_for_callback
+            ? 'async_wait'
+            : raw.async_mode
+              ? 'async'
+              : 'sync';
+      const callback =
+        raw.callback && typeof raw.callback === 'object'
+          ? raw.callback
+          : {
+              timeout_seconds: raw.callback_timeout ?? 3600,
+              output_ref: raw.callback_ref || 'callback_payload',
+            };
+      data = { ...data, mode, callback };
+      // 旧字段只用于迁移，不再回写
+      delete data.wait_for_callback;
+      delete data.async_mode;
+      delete data.callback_timeout;
+      delete data.callback_ref;
+    }
     return {
       ...n,
       // schedule 使用独立触发器样式；兼容历史数据里被保存为 default 的情况
       type: t === 'schedule' ? 'schedule' : n.type,
       position: n.position || { x: (i % 5) * 220, y: Math.floor(i / 5) * 120 },
-      data: { ...defaults, ...n.data },
+      data,
     };
   });
 

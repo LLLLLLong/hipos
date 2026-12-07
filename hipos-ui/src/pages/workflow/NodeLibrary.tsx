@@ -39,7 +39,8 @@ export const NODE_DEFAULTS: Record<string, Record<string, unknown>> = {
   },
   connector: {
     method: 'POST',
-    async_mode: false,
+    mode: 'sync',
+    callback: { timeout_seconds: 3600, output_ref: 'callback_payload' },
     params: [],
     parse_json: true,
   },

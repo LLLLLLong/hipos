@@ -62,11 +62,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     await _cleanup_orphan_uploads()
 
     from src.services.sla_service import sla_check_loop
+    from src.services.workflow_runtime_service import (
+        callback_dispatch_loop,
+        callback_timeout_loop,
+    )
     from src.services.workflow_trigger_service import schedule_loop
 
     tasks = [
         asyncio.create_task(schedule_loop()),
         asyncio.create_task(sla_check_loop()),
+        asyncio.create_task(callback_dispatch_loop()),
+        asyncio.create_task(callback_timeout_loop()),
     ]
     yield
     for task in tasks:
