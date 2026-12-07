@@ -1777,6 +1777,23 @@ const PropertyPanel: React.FC<Props> = ({
         // 当前节点选中的动作（动作列表按连接器异步加载；id 无匹配=动作已被删）
         const curAction =
           nodeActions.find((a) => a.id === data.action_id) || null;
+        const invokeMode =
+          data.mode === 'sync' ||
+          data.mode === 'async' ||
+          data.mode === 'async_wait'
+            ? data.mode
+            : data.wait_for_callback
+              ? 'async_wait'
+              : data.async_mode
+                ? 'async'
+                : 'sync';
+        const callbackCfg =
+          data.callback && typeof data.callback === 'object'
+            ? data.callback
+            : {
+                timeout_seconds: data.callback_timeout ?? 3600,
+                output_ref: data.callback_ref || 'callback_payload',
+              };
         return (
           <>
             <Section title="基础信息">
@@ -1942,7 +1959,7 @@ const PropertyPanel: React.FC<Props> = ({
               )}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <label
-                  htmlFor="pp-connector-async"
+                  htmlFor="pp-connector-mode"
                   style={{
                     fontSize: 11,
                     fontWeight: 600,
@@ -1952,24 +1969,65 @@ const PropertyPanel: React.FC<Props> = ({
                   调用模式
                 </label>
                 <select
-                  id="pp-connector-async"
-                  value={String(data.async_mode)}
+                  id="pp-connector-mode"
+                  value={invokeMode}
                   onChange={(e) =>
-                    onChange(
-                      selectedNode.id,
-                      'async_mode',
-                      e.target.value === 'true',
-                    )
+                    onChange(selectedNode.id, 'mode', e.target.value)
                   }
                   style={{ ...FIELD_STYLE, cursor: 'pointer' }}
                 >
-                  <option value="false">同步等待响应</option>
-                  <option value="true">异步回调</option>
+                  <option value="sync">同步等待响应</option>
+                  <option value="async">异步通知（不恢复流程）</option>
+                  <option value="async_wait">等待远程回调（挂起并恢复）</option>
                 </select>
                 <div style={{ fontSize: 11, color: 'var(--db-muted-fg)' }}>
-                  异步模式返回 call_id，外部系统处理后回调，可用轮询查询调用状态
+                  {invokeMode === 'sync' && '同步等待远程响应。'}
+                  {invokeMode === 'async' &&
+                    '返回 call_id 后继续；回调只更新调用记录，不恢复流程。'}
+                  {invokeMode === 'async_wait' &&
+                    '节点挂起，远程回调后从断点继续。'}
                 </div>
               </div>
+            </Section>
+            {invokeMode === 'async_wait' && (
+              <Section title="远程回调">
+                <Field
+                  label="回调超时（秒）"
+                  value={String(callbackCfg.timeout_seconds ?? 3600)}
+                  onChange={(v) =>
+                    onChange(selectedNode.id, 'callback', {
+                      ...callbackCfg,
+                      timeout_seconds: Number(v) || 0,
+                    })
+                  }
+                  placeholder="3600"
+                />
+                <Field
+                  label="回调 payload 变量名"
+                  value={
+                    (callbackCfg.output_ref as string) || 'callback_payload'
+                  }
+                  onChange={(v) =>
+                    onChange(selectedNode.id, 'callback', {
+                      ...callbackCfg,
+                      output_ref: v,
+                    })
+                  }
+                  placeholder="callback_payload"
+                />
+                <div
+                  style={{
+                    fontSize: 11,
+                    color: 'var(--db-muted-fg)',
+                    lineHeight: 1.6,
+                  }}
+                >
+                  等待回调时可用 {'{{callback_url}}'} /{' '}
+                  {'{{callback_token}}'} 作为参数值；远程回调到达后从断点继续。
+                </div>
+              </Section>
+            )}
+            <Section title="请求参数">
               {selectedConnectorType === 'rest' && !data.action_id && (
                 <Field
                   label="路径"
@@ -2249,6 +2307,66 @@ const PropertyPanel: React.FC<Props> = ({
           </>
         );
       }
+      case 'schedule':
+        return (
+          <>
+            <Section title="基础信息">
+              <Field
+                label="节点名称"
+                value={data.label as string}
+                onChange={(v) => onChange(selectedNode.id, 'label', v)}
+                placeholder="定时任务"
+              />
+            </Section>
+            <Section title="定时配置">
+              <Field
+                label="Cron 表达式"
+                value={(data.cron as string) || '0 9 * * *'}
+                onChange={(v) => onChange(selectedNode.id, 'cron', v)}
+                placeholder="0 9 * * *"
+              />
+              <div
+                style={{ display: 'flex', flexDirection: 'column', gap: 4 }}
+              >
+                <label
+                  htmlFor="pp-schedule-enabled"
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color: 'var(--db-muted-fg)',
+                  }}
+                >
+                  状态
+                </label>
+                <select
+                  id="pp-schedule-enabled"
+                  value={data.enabled === false ? 'false' : 'true'}
+                  onChange={(e) =>
+                    onChange(
+                      selectedNode.id,
+                      'enabled',
+                      e.target.value === 'true',
+                    )
+                  }
+                  style={{ ...FIELD_STYLE, cursor: 'pointer' }}
+                >
+                  <option value="true">启用</option>
+                  <option value="false">停用</option>
+                </select>
+              </div>
+              <div
+                style={{
+                  fontSize: 11,
+                  color: 'var(--db-muted-fg)',
+                  lineHeight: 1.6,
+                }}
+              >
+                按 Cron 表达式定时触发整个流程，例如 0 9 * * * 表示每天
+                09:00。调度器每 60 秒扫描一次；该节点本身不参与业务执行。
+              </div>
+            </Section>
+          </>
+        );
       case 'end':
         return (
           <>

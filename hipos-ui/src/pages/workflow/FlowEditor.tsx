@@ -46,6 +46,10 @@ const DefaultNode: React.FC<NodeProps> = ({ data, selected }) => {
   };
   const meta = nodeMeta[nodeType] || { color: '#1467e3', name: '节点' };
   const color = meta.color;
+  const isWaitCallback =
+    nodeType === 'connector' &&
+    ((d.mode as string) === 'async_wait' || d.wait_for_callback === true);
+  const subtitle = isWaitCallback ? '等待远程回调' : meta.name;
 
   return (
     <div
@@ -104,7 +108,7 @@ const DefaultNode: React.FC<NodeProps> = ({ data, selected }) => {
             {label}
           </div>
           <div style={{ fontSize: 10, fontWeight: 400, color, marginTop: 2 }}>
-            {meta.name}
+            {subtitle}
           </div>
         </div>
       </div>
@@ -226,6 +230,87 @@ const EndNode: React.FC<NodeProps> = ({ data, selected }) => {
         ■
       </span>
       <span>{label}</span>
+    </div>
+  );
+};
+
+/** 定时任务节点 —— 触发器样式：只提供输出连接柄，配置由属性面板维护 */
+const ScheduleNode: React.FC<NodeProps> = ({ data, selected }) => {
+  const d = data as Record<string, unknown>;
+  const label = (d.label as string) || '定时任务';
+  const cron = (d.cron as string) || '未配置 Cron';
+  const enabled = d.enabled !== false;
+  const color = enabled ? '#0891b2' : '#94a3b8';
+  return (
+    <div
+      style={{
+        padding: '10px 18px 10px 10px',
+        borderRadius: 10,
+        border: `1.5px solid ${color}`,
+        background: 'var(--db-card)',
+        boxShadow: selected
+          ? `0 0 0 2px color-mix(in srgb,${color} 55%,transparent)`
+          : '0 1px 4px color-mix(in srgb,var(--db-fg) 8%,transparent)',
+        display: 'flex',
+        alignItems: 'center',
+        gap: 9,
+        minWidth: 190,
+        boxSizing: 'border-box',
+        cursor: 'pointer',
+        transition: 'box-shadow .15s',
+      }}
+    >
+      <span
+        style={{
+          width: 28,
+          height: 28,
+          borderRadius: 8,
+          flexShrink: 0,
+          display: 'grid',
+          placeItems: 'center',
+          background: `color-mix(in srgb,${color} 14%,transparent)`,
+          fontSize: 15,
+        }}
+      >
+        ⏰
+      </span>
+      <div style={{ minWidth: 0 }}>
+        <div
+          style={{
+            fontSize: 12,
+            fontWeight: 600,
+            color: 'var(--db-fg)',
+            lineHeight: 1.3,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}
+        >
+          {label}
+        </div>
+        <div
+          style={{
+            fontSize: 10,
+            color,
+            marginTop: 2,
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+          }}
+        >
+          {enabled ? `Cron: ${cron}` : '已停用'}
+        </div>
+      </div>
+      <Handle
+        type="source"
+        position={Position.Right}
+        style={{
+          background: color,
+          width: 10,
+          height: 10,
+          border: '2px solid var(--db-card)',
+        }}
+      />
     </div>
   );
 };
@@ -400,6 +485,7 @@ const nodeTypes = {
   loop: LoopGroupNode,
   start: StartNode,
   end: EndNode,
+  schedule: ScheduleNode,
 };
 
 export interface FlowEditorProps {
@@ -416,10 +502,38 @@ const normalizeNodes = (nodes: Node[]): Node[] =>
     const defaults =
       NODE_DEFAULTS[t] ||
       (t === 'start' ? { inputs: [] } : t === 'end' ? { output_key: '' } : {});
+    const raw = (n.data || {}) as Record<string, any>;
+    let data: Record<string, any> = { ...defaults, ...raw };
+    if (t === 'connector') {
+      // 新结构 mode/callback；旧节点从 async_mode/wait_for_callback 推导
+      const mode =
+        raw.mode === 'sync' || raw.mode === 'async' || raw.mode === 'async_wait'
+          ? raw.mode
+          : raw.wait_for_callback
+            ? 'async_wait'
+            : raw.async_mode
+              ? 'async'
+              : 'sync';
+      const callback =
+        raw.callback && typeof raw.callback === 'object'
+          ? raw.callback
+          : {
+              timeout_seconds: raw.callback_timeout ?? 3600,
+              output_ref: raw.callback_ref || 'callback_payload',
+            };
+      data = { ...data, mode, callback };
+      // 旧字段只用于迁移，不再回写
+      delete data.wait_for_callback;
+      delete data.async_mode;
+      delete data.callback_timeout;
+      delete data.callback_ref;
+    }
     return {
       ...n,
+      // schedule 使用独立触发器样式；兼容历史数据里被保存为 default 的情况
+      type: t === 'schedule' ? 'schedule' : n.type,
       position: n.position || { x: (i % 5) * 220, y: Math.floor(i / 5) * 120 },
-      data: { ...defaults, ...n.data },
+      data,
     };
   });
 
@@ -692,7 +806,7 @@ const FlowEditorInner: React.FC<FlowEditorProps> = ({
 
       const newNode: Node = {
         id: `${type}-${Date.now()}`,
-        type: 'default',
+        type: type === 'schedule' ? 'schedule' : 'default',
         position,
         sourcePosition: Position.Right,
         targetPosition: Position.Left,
@@ -765,7 +879,7 @@ const FlowEditorInner: React.FC<FlowEditorProps> = ({
         }
         const newNode: Node = {
           id: `${data.type}-${Date.now()}`,
-          type: 'default',
+          type: data.type === 'schedule' ? 'schedule' : 'default',
           position: relativePos,
           sourcePosition: Position.Right,
           targetPosition: Position.Left,

@@ -17,6 +17,11 @@ class Settings(BaseSettings):
     # 生产必须 False；True 时异常响应向客户端返回 str(exc)，泄露内部实现细节
     app_debug: bool = False
     app_cors_origins: str = "http://localhost:8000"
+    # 对外可访问的 hipos 根地址：connector 等待回调时用于拼接 callback_url
+    public_base_url: str = Field(
+        default="http://localhost:8500",
+        alias="PUBLIC_BASE_URL",
+    )
 
     # ── 数据库 ─────────────────────────────────────────────
     # PostgreSQL 专用：默认本地开发库；其他环境通过环境变量 DATABASE_URL 注入

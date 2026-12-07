@@ -9,6 +9,7 @@ import json
 import logging
 import time
 import uuid
+from datetime import datetime
 from typing import Any
 
 from src.agent.workflow_executor import execute_workflow
@@ -16,6 +17,7 @@ from src.core.audit import log_audit
 from src.core.token_tracker import get_workflow_execution_usage
 from src.crud.connector_grant_repository import ConnectorActionGrantRepository
 from src.crud.connector_repository import ConnectorCallRepository
+from src.crud.workflow_callback_repository import WorkflowCallbackRepository
 from src.crud.workflow_execution_repository import WorkflowExecutionRepository
 from src.crud.workflow_repository import WorkflowRepository
 from src.infra.database import AsyncSessionLocal
@@ -215,6 +217,10 @@ async def resume_execution(
             # 运行时审批：连接器动作授权待审先按决策结算（approve 补授权 grant /
             # reject 落 denied），再带种子续跑放行/中止；画布 awaiting 断点无结算直达续跑
             pending_info = dict(exe.pending_info or {})
+            if pending_info.get("kind") == "callback":
+                raise WorkflowResumeError(
+                    409, "该执行正在等待远程回调，请通过回调接口恢复"
+                )
             connector_pending = (
                 dict(pending_info) if pending_info.get("kind") == "connector_action" else None
             )
@@ -348,3 +354,168 @@ async def _settle_connector_pending(
             await db.commit()
     except Exception:
         logger.exception("连接器动作审批结算落库失败 %s", key)
+
+
+async def _fail_awaiting_execution(execution_id: uuid.UUID, error: str) -> None:
+    """把仍处于 awaiting 的执行标记为失败并清理断点现场。"""
+    try:
+        async with AsyncSessionLocal() as db:
+            exe = await WorkflowExecutionRepository(db).get_by_id(execution_id)
+            if exe is None or exe.status != "awaiting":
+                return
+            exe.status = "error"
+            exe.error = error
+            exe.resume_state = None
+            exe.pending_info = None
+            await db.commit()
+    except Exception:
+        logger.exception("回调失败/超时回写执行状态失败 execution_id=%s", execution_id)
+
+
+async def resume_callback_execution(
+    callback_id: uuid.UUID,
+    payload: Any,
+    result_status: str,
+) -> dict[str, Any]:
+    """系统恢复：回调 token 已校验，用 payload 恢复原 execution。
+
+    callback 行状态机 received → resuming → resumed/failed，DB 抢占防多 worker
+    重复恢复；execution 尚未就绪时退回 received，由 callback_dispatch_loop 重试。
+    """
+    async with AsyncSessionLocal() as db:
+        repo = WorkflowCallbackRepository(db)
+        cb = await repo.claim_for_resume(callback_id)
+        if cb is None:
+            current = await repo.get_by_id(callback_id)
+            return {"status": current.status if current else "not_found"}
+
+    async with AsyncSessionLocal() as db:
+        exe = await WorkflowExecutionRepository(db).get_by_id(cb.execution_id)
+        wf = await WorkflowRepository(db).get_by_id(cb.workflow_id)
+
+    if cb.expires_at < datetime.now():
+        async with AsyncSessionLocal() as db:
+            await WorkflowCallbackRepository(db).set_status(
+                callback_id, "timeout", completed=True
+            )
+        await _fail_awaiting_execution(cb.execution_id, "远程任务回调超时")
+        return {"status": "timeout", "execution_id": str(cb.execution_id)}
+
+    if (
+        exe is None
+        or wf is None
+        or not wf.flow_definition
+        or exe.status != "awaiting"
+        or not exe.resume_state
+    ):
+        async with AsyncSessionLocal() as db:
+            await WorkflowCallbackRepository(db).release_claim(callback_id)
+        return {"status": "not_ready"}
+
+    if result_status == "failed":
+        await _write_resume_result(
+            execution_id=cb.execution_id,
+            result={"output": "", "steps": [], "error": "远程任务回调失败"},
+            duration_delta=0,
+        )
+        async with AsyncSessionLocal() as db:
+            await WorkflowCallbackRepository(db).set_status(
+                callback_id, "failed", completed=True
+            )
+        return {"status": "failed", "execution_id": str(cb.execution_id)}
+
+    pending = dict(exe.pending_info or {})
+    ref = (cb.ref or "").strip() or str(pending.get("ref") or "callback_payload")
+    seed = dict(exe.resume_state)
+    seed["decision"] = "approve"
+    seed["inputs"] = {ref: payload}
+    start = time.monotonic()
+    try:
+        result = await asyncio.wait_for(
+            execute_workflow(
+                wf.flow_definition,
+                inputs=None,
+                usage_ctx={
+                    "endpoint": f"/workflow/run/{wf.id}",
+                    "user_id": exe.user_id,
+                },
+                workflow_execution_id=cb.execution_id,
+                workflow_id=wf.id,
+                seed=seed,
+            ),
+            timeout=_RESUME_TOTAL_TIMEOUT,
+        )
+    except asyncio.TimeoutError:
+        result = {"output": "", "steps": [], "error": "回调后续执行超时，已中止"}
+    except Exception:
+        logger.exception("回调续跑异常: callback=%s", callback_id)
+        result = {"output": "", "steps": [], "error": "工作流执行失败"}
+
+    duration_ms = int((time.monotonic() - start) * 1000)
+    await _write_resume_result(
+        execution_id=cb.execution_id, result=result, duration_delta=duration_ms
+    )
+    final_status = "failed" if result.get("error") else "resumed"
+    async with AsyncSessionLocal() as db:
+        await WorkflowCallbackRepository(db).set_status(
+            callback_id, final_status, completed=True
+        )
+    return {
+        "status": final_status,
+        "execution_id": str(cb.execution_id),
+        "output": result.get("output", ""),
+    }
+
+
+async def expire_callback(callback_id: uuid.UUID) -> None:
+    """到期回调：标记 timeout 并结束仍挂起的执行（回调迟到/未到共用）。"""
+    async with AsyncSessionLocal() as db:
+        cb = await WorkflowCallbackRepository(db).get_by_id(callback_id)
+    if cb is None:
+        return
+    async with AsyncSessionLocal() as db:
+        timed_out = await WorkflowCallbackRepository(db).mark_timeout(callback_id)
+    if timed_out:
+        await _fail_awaiting_execution(cb.execution_id, "远程任务回调超时")
+
+
+async def callback_dispatch_loop() -> None:
+    """重试已收到但尚未恢复的回调（处理回调早于 checkpoint 落库的竞态）。"""
+    while True:
+        try:
+            async with AsyncSessionLocal() as db:
+                rows = await WorkflowCallbackRepository(db).list_by_status(
+                    "received", 20
+                )
+            for row in rows:
+                try:
+                    await resume_callback_execution(
+                        row.id, row.payload, row.result_status or "success"
+                    )
+                except Exception:
+                    logger.exception("回调恢复失败: callback=%s", row.id)
+        except Exception:
+            logger.warning("回调恢复轮询失败", exc_info=True)
+        await asyncio.sleep(5)
+
+
+async def callback_timeout_loop() -> None:
+    """扫描到期未恢复的回调，标记 timeout 并结束挂起执行。"""
+    while True:
+        try:
+            async with AsyncSessionLocal() as db:
+                rows = await WorkflowCallbackRepository(db).list_expired(
+                    datetime.now(), 50
+                )
+            for row in rows:
+                async with AsyncSessionLocal() as db:
+                    timed_out = await WorkflowCallbackRepository(db).mark_timeout(
+                        row.id
+                    )
+                if timed_out:
+                    await _fail_awaiting_execution(
+                        row.execution_id, "远程任务回调超时"
+                    )
+        except Exception:
+            logger.warning("回调超时扫描失败", exc_info=True)
+        await asyncio.sleep(30)

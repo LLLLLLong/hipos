@@ -92,6 +92,9 @@ def _awaiting_meta(step: dict[str, Any]) -> dict[str, Any]:
         "danger",
         "request_body",
         "idempotency_key",
+        "callback_id",
+        "callback_url",
+        "expires_at",
     ):
         if key in step:
             meta[key] = step[key]
@@ -785,6 +788,15 @@ async def _execute_flow_node(
         # 仅循环容器子节点经 _execute_flow_node 分发到达此分支（顶层/并行容器内
         # awaiting 由 run_one 先行拦截）；容器内不支持人工断点 → 中断报错
         raise _UnsupportedAwaitingError
+    elif ntype == "schedule":
+        # 定时触发节点：调度语义由 workflow_trigger_service 读取，
+        # 执行期仅作为标记节点跳过，不参与业务数据流。
+        return {
+            "node_id": node_id,
+            "type": "schedule",
+            "status": "ok",
+            "result": "定时任务配置",
+        }, None
     elif ntype == "parallel":
         # 并行不再需要特殊节点——扇出模式自动并发执行多出边
         return {
@@ -1929,7 +1941,44 @@ async def exec_connector(
     )
     from src.infra.database import AsyncSessionLocal
 
-    async_mode = bool(data.get("async_mode", False))
+    # 调用模式：sync / async（发出去即返回）/ async_wait（挂起等回调）。
+    # 兼容旧字段：wait_for_callback > async_mode > sync。
+    raw_mode = str(data.get("mode") or "").strip()
+    if raw_mode in ("sync", "async", "async_wait"):
+        invoke_mode = raw_mode
+    elif bool(data.get("wait_for_callback", False)):
+        invoke_mode = "async_wait"
+    elif bool(data.get("async_mode", False)):
+        invoke_mode = "async"
+    else:
+        invoke_mode = "sync"
+    async_mode = invoke_mode == "async"
+    wait_for_callback = invoke_mode == "async_wait"
+    effective_async_mode = async_mode
+
+    callback_cfg = data.get("callback")
+    if not isinstance(callback_cfg, dict):
+        callback_cfg = {}
+    try:
+        callback_timeout_seconds = int(
+            callback_cfg.get("timeout_seconds", data.get("callback_timeout", 3600))
+        )
+    except (TypeError, ValueError):
+        callback_timeout_seconds = 3600
+    callback_ref_default = (
+        str(callback_cfg.get("output_ref", data.get("callback_ref", "callback_payload")))
+        .strip()
+        or "callback_payload"
+    )
+
+    callback_id: str | None = None
+    callback_token: str | None = None
+    callback_token_hash: str | None = None
+    callback_url: str | None = None
+    callback_ref = callback_ref_default
+    callback_expires_at: Any = None
+    callback_uuid: uuid.UUID | None = None
+    callback_execution_id: uuid.UUID | None = None
     # 流程归属：由 execute_workflow 播种的 context 键（run 链路过 workflow_id 时
     # 注入）；裸直调/重试（context 空）无此键 → workflow_uuid=None → 授权闸跳过（零回归）。
     # 注：仅落 workflow_id 归因——workflow 行先于执行已存在（FK 安全）；execution_id 列
@@ -2013,6 +2062,51 @@ async def exec_connector(
                 action_id = action.id
                 action_code = action.code
 
+            if wait_for_callback:
+                if workflow_uuid is None:
+                    return {
+                        "node_id": node_id,
+                        "type": "connector",
+                        "status": "error",
+                        "error": "等待回调需要工作流归属",
+                    }
+                try:
+                    callback_execution_id = uuid.UUID(
+                        str(context.get("_usage_execution_id") or "")
+                    )
+                except (ValueError, TypeError):
+                    return {
+                        "node_id": node_id,
+                        "type": "connector",
+                        "status": "error",
+                        "error": "等待回调需要 execution_id",
+                    }
+                import secrets
+                from datetime import datetime as _dt
+                from datetime import timedelta as _td
+
+                from src.core.config import settings as _settings
+
+                callback_uuid = uuid.uuid4()
+                callback_id = str(callback_uuid)
+                callback_token = secrets.token_urlsafe(32)
+                callback_token_hash = hashlib.sha256(
+                    callback_token.encode("utf-8")
+                ).hexdigest()
+                callback_url = (
+                    f"{_settings.public_base_url.rstrip('/')}"
+                    f"/api/v1/workflow-callbacks/{callback_id}"
+                )
+                timeout_seconds = max(
+                    10, min(callback_timeout_seconds, 7 * 24 * 3600)
+                )
+                callback_ref = callback_ref_default
+                callback_expires_at = _dt.now() + _td(seconds=timeout_seconds)
+                # 供节点 params/body 用 {{callback_url}} / {{callback_token}} 渲染
+                context["callback_id"] = callback_id
+                context["callback_url"] = callback_url
+                context["callback_token"] = callback_token
+
             # 渲染业务参数；动作分支按 params_schema 校验求值，裸调则原样透传
             params = data.get("params") or []
             # 模型字段为 Column[Any]，显式 Any 抑制类型推断
@@ -2040,6 +2134,16 @@ async def exec_connector(
             for name, value in body_values.items():
                 body_key = field_map.get(name, name) if field_map else name
                 request_body[body_key] = value
+
+            # raw callback token 只用于本次出站请求与渲染；持久化/checkpoint 中用掩码，
+            # 避免 ConnectorCall/pending_info 泄露 token。
+            stored_request_body = request_body
+            if wait_for_callback and callback_token:
+                stored_request_body = {
+                    key: ("***" if value == callback_token else value)
+                    for key, value in request_body.items()
+                }
+                context.pop("callback_token", None)
 
             # method/path：动作分支从动作取（path 支持 {参数} 占位替换）；裸调沿用节点配置
             if action is not None:
@@ -2070,7 +2174,7 @@ async def exec_connector(
                     idempotency_key = _derive_idempotency_key(
                         connector_uuid, action.code, request_body
                     )
-                if not async_mode:
+                if not async_mode and not wait_for_callback:
                     replay = await ConnectorCallRepository(db).find_success_by_key(
                         connector_uuid, action.code, idempotency_key
                     )
@@ -2094,6 +2198,14 @@ async def exec_connector(
                         workflow_uuid, connector_uuid, action.code
                     )
                     if grant is None or not _danger_covered(grant.max_danger, danger):
+                        if wait_for_callback:
+                            # 等待回调不做授权挂起：挂起后重跑会丢失本次 raw token
+                            return {
+                                "node_id": node_id,
+                                "type": "connector",
+                                "status": "error",
+                                "error": "等待回调的写动作需要预先授权",
+                            }
                         # 值守流程（usage_ctx.hitl 已播键）动作缺授权 → 分流挂起待审：
                         # 转挂起待审（kind=connector_action），不落 denied 不外呼，等人工审批；
                         # 无人值守面走下方立即拒绝（闸对外，落 denied 记录 + 审计）。
@@ -2105,7 +2217,7 @@ async def exec_connector(
                                 action_code=str(action.code or ""),
                                 action_id=str(action_id) if action_id else "",
                                 danger=danger,
-                                request_body=request_body,
+                                request_body=stored_request_body,
                                 idempotency_key=idempotency_key,
                             )
                         # 被拒：不产生任何外呼；落 denied 记录（含流程/执行归因）+ 审计，
@@ -2130,7 +2242,7 @@ async def exec_connector(
                                         "action_code": action_code,
                                         "idempotency_key": idempotency_key,
                                         "status": "denied",
-                                        "request_payload": request_body,
+                                        "request_payload": stored_request_body,
                                         "error": _ACTION_DENIED_TEXT,
                                         "duration_ms": denied_ms,
                                     }
@@ -2160,6 +2272,41 @@ async def exec_connector(
                             "error": _ACTION_DENIED_TEXT,
                             "connector_id": connector_id_raw,
                             "duration_ms": denied_ms,
+                        }
+
+                if (
+                    wait_for_callback
+                    and callback_uuid is not None
+                    and callback_execution_id is not None
+                ):
+                    from src.crud.workflow_callback_repository import (
+                        WorkflowCallbackRepository,
+                    )
+
+                    try:
+                        async with AsyncSessionLocal() as cb_db:
+                            await WorkflowCallbackRepository(cb_db).create(
+                                {
+                                    "id": callback_uuid,
+                                    "execution_id": callback_execution_id,
+                                    "workflow_id": workflow_uuid,
+                                    "node_id": node_id,
+                                    "token_hash": callback_token_hash,
+                                    "status": "pending",
+                                    "result_status": "success",
+                                    "ref": callback_ref,
+                                    "expires_at": callback_expires_at,
+                                    "callback_count": 0,
+                                }
+                            )
+                            await cb_db.commit()
+                    except Exception:
+                        logger.exception("回调记录创建失败: node=%s", node_id)
+                        return {
+                            "node_id": node_id,
+                            "type": "connector",
+                            "status": "error",
+                            "error": "回调记录创建失败",
                         }
 
                 import httpx
@@ -2200,12 +2347,28 @@ async def exec_connector(
 
     duration_ms = int((_time.monotonic() - start) * 1000)
 
+    # 远程响应可能回显 callback_token，落库前掩码
+    stored_response_payload = response_payload
+    if wait_for_callback and callback_token and isinstance(response_payload, str):
+        stored_response_payload = response_payload.replace(callback_token, "***")
+
+    if wait_for_callback and callback_uuid is not None and status != "ok":
+        try:
+            from src.crud.workflow_callback_repository import WorkflowCallbackRepository
+
+            async with AsyncSessionLocal() as cb_db:
+                await WorkflowCallbackRepository(cb_db).set_status(
+                    callback_uuid, "failed", completed=True
+                )
+        except Exception:
+            logger.exception("回调记录失败状态回写失败: node=%s", node_id)
+
     # 提取关联工单号（如有）：供异步回调后回写工单状态
     ticket_no = request_body.get("ticket_no")
     ticket_no = str(ticket_no) if ticket_no else None
 
     # 异步模式：请求已受理即返回，落 pending 记录等待外部回调
-    if async_mode and status == "ok":
+    if effective_async_mode and status == "ok":
         import secrets
 
         callback_token = secrets.token_urlsafe(24)
@@ -2221,7 +2384,7 @@ async def exec_connector(
                         "status": "pending",
                         "callback_token": callback_token,
                         "ticket_no": ticket_no,
-                        "request_payload": request_body,
+                        "request_payload": stored_request_body,
                         "http_status": http_status,
                         "duration_ms": duration_ms,
                     }
@@ -2259,7 +2422,7 @@ async def exec_connector(
                 if existing is not None:
                     existing.status = call_status
                     existing.http_status = http_status
-                    existing.response_payload = response_payload
+                    existing.response_payload = stored_response_payload
                     existing.error = error_msg or None
                     existing.duration_ms = duration_ms
                     if idempotency_key:
@@ -2276,8 +2439,8 @@ async def exec_connector(
                             "idempotency_key": idempotency_key,
                             "status": call_status,
                             "ticket_no": ticket_no,
-                            "request_payload": request_body,
-                            "response_payload": response_payload,
+                            "request_payload": stored_request_body,
+                            "response_payload": stored_response_payload,
                             "http_status": http_status,
                             "error": error_msg or None,
                             "duration_ms": duration_ms,
@@ -2304,6 +2467,28 @@ async def exec_connector(
                         logger.exception("幂等并发冲突但无既有成功记录: node=%s", node_id)
     except Exception:
         logger.exception("连接器调用记录落库失败: node=%s", node_id)
+
+    # 等待回调：出站成功且已记录 ConnectorCall 后挂起，等远程系统回调再续跑
+    if wait_for_callback and status == "ok" and callback_id is not None:
+        return {
+            "node_id": node_id,
+            "type": "connector",
+            "status": "awaiting",
+            "kind": "callback",
+            "mode": "input",
+            "callback_id": callback_id,
+            "callback_url": callback_url or "",
+            "expires_at": (
+                callback_expires_at.isoformat() if callback_expires_at else ""
+            ),
+            "ref": callback_ref,
+            "outputs": [],
+            "prompt": "等待远程任务回调",
+            "label": f"等待回调：{action_code or connector_id_raw}",
+            "result": "",
+            "connector_id": connector_id_raw,
+            "duration_ms": duration_ms,
+        }
 
     # content-type 为 json 且开关开 → 顶层字段并入 outputs（body/status_code 保留）
     outputs: dict[str, Any] = {"body": result_text, "status_code": http_status}

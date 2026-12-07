@@ -33,6 +33,7 @@ from src.models.user import User
 from src.models.webhook import Webhook
 from src.models.webhook_delivery import WebhookDelivery
 from src.models.workflow import Workflow
+from src.models.workflow_callback import WorkflowCallback
 from src.models.workflow_execution import WorkflowExecution
 from src.models.workflow_trigger import WorkflowTrigger
 
@@ -66,6 +67,7 @@ __all__ = [
     "AgentConfig",
     "Workflow",
     "WorkflowExecution",
+    "WorkflowCallback",
     "Connector",
     "ConnectorAction",
     "ConnectorCall",

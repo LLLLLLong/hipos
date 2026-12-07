@@ -9,16 +9,57 @@ from pydantic import BaseModel, Field, field_validator
 _MAX_FLOW_NODES = 200
 _MAX_FLOW_BYTES = 512 * 1024
 
+# connector 节点调用模式：同步 / 异步通知 / 异步等待回调
+_CONNECTOR_MODES = {"sync", "async", "async_wait"}
+
+
+def _connector_node_error(node: dict[str, Any]) -> str | None:
+    """校验 connector 节点 data 的结构化字段；旧字段保持兼容。
+
+    新结构：{mode: sync|async|async_wait, callback: {timeout_seconds, output_ref}}。
+    未提供 mode/callback 的旧节点继续放行，执行器按旧字段推导。
+    """
+    data = node.get("data")
+    if not isinstance(data, dict) or data.get("nodeType") != "connector":
+        return None
+    node_id = str(node.get("id") or "?")
+    mode = data.get("mode")
+    if mode is not None:
+        if not isinstance(mode, str) or mode not in _CONNECTOR_MODES:
+            return f"connector 节点 {node_id} 的 mode 不合法（sync/async/async_wait）"
+    callback = data.get("callback")
+    if callback is not None:
+        if not isinstance(callback, dict):
+            return f"connector 节点 {node_id} 的 callback 必须是对象"
+        timeout = callback.get("timeout_seconds", 3600)
+        try:
+            timeout_int = int(timeout)
+        except (TypeError, ValueError):
+            return f"connector 节点 {node_id} 的 callback.timeout_seconds 必须是整数"
+        if timeout_int < 10 or timeout_int > 604800:
+            return f"connector 节点 {node_id} 的 callback.timeout_seconds 需在 10~604800"
+        output_ref = callback.get("output_ref", "callback_payload")
+        if not isinstance(output_ref, str) or not output_ref.strip():
+            return f"connector 节点 {node_id} 的 callback.output_ref 不能为空"
+    return None
+
 
 def _flow_definition_error(v: dict[str, Any] | None) -> str | None:
-    """返回流程定义超限原因；合规返回 None。"""
+    """返回流程定义超限/结构错误原因；合规返回 None。"""
     if v is None:
         return None
     if not isinstance(v, dict):
         return "flow_definition 必须是对象"
     nodes = v.get("nodes")
-    if isinstance(nodes, list) and len(nodes) > _MAX_FLOW_NODES:
-        return f"节点数超过上限（{_MAX_FLOW_NODES}）"
+    if isinstance(nodes, list):
+        if len(nodes) > _MAX_FLOW_NODES:
+            return f"节点数超过上限（{_MAX_FLOW_NODES}）"
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            error = _connector_node_error(node)
+            if error:
+                return error
     if len(json.dumps(v, ensure_ascii=False).encode("utf-8")) > _MAX_FLOW_BYTES:
         return "流程定义超过大小限制（512KB）"
     return None

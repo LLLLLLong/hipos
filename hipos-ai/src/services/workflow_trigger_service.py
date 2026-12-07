@@ -82,13 +82,28 @@ def fire_trigger(source_type: str, status: str, params: dict[str, Any]) -> None:
 
 
 def get_flow_trigger(flow_definition: dict[str, Any] | None) -> dict[str, Any] | None:
-    """提取流程触发配置：优先顶层 trigger 字段，回退 start 节点 data.trigger。"""
+    """提取流程触发配置：顶层 trigger → schedule 节点 → start 节点 data.trigger。"""
     if not isinstance(flow_definition, dict):
         return None
     trigger = flow_definition.get("trigger")
     if isinstance(trigger, dict):
         return trigger
-    for node in flow_definition.get("nodes") or []:
+
+    nodes = flow_definition.get("nodes") or []
+    # 画布上的「定时任务」节点：作为触发器读取，不参与业务执行
+    for node in nodes:
+        data = node.get("data") if isinstance(node, dict) else None
+        if not data or data.get("nodeType") != "schedule":
+            continue
+        cron = str(data.get("cron") or "").strip()
+        if cron:
+            return {
+                "type": "schedule",
+                "cron": cron,
+                "enabled": bool(data.get("enabled", True)),
+            }
+
+    for node in nodes:
         data = node.get("data") if isinstance(node, dict) else None
         if data and data.get("nodeType") == "start":
             start_trigger = data.get("trigger")
@@ -169,6 +184,8 @@ async def _run_scheduled_flows() -> None:
         for wf in flows:
             trigger = get_flow_trigger(wf.flow_definition)
             if not trigger or trigger.get("type") != "schedule":
+                continue
+            if trigger.get("enabled", True) is False:
                 continue
             cron = (trigger.get("cron") or "").strip()
             now = datetime.now()
